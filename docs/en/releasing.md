@@ -181,20 +181,23 @@ set `publish = false` in their Cargo manifests.
 
 ## Copilot release candidate
 
-The candidate is `0.8.0-rc.1`. The manual checks below still need the packaged application.
+The release target is `0.8.0`. See the [validation log](validation.md) for the results from
+`0.8.0-rc.1` and the limits of the isolated tests. Use the packaged app for the remaining
+Keychain checks.
 
 ### Before the tag
 
-- [ ] The Copilot stack up to #275, #273 and the release preparation are merged into `main` with
-      merge commits, and CI passes there, including "Copilot release build (Apple silicon)".
-- [x] The workspace, internal dependency, lockfile and changelog use `0.8.0-rc.1`.
-- [x] `python3 tools/check_release.py v0.8.0-rc.1` passes (Python 3.11 or later).
+- [x] The workspace, internal dependency, lockfile and changelog use `0.8.0`.
+- [x] `cargo xtask release-check v0.8.0` passes on the preparation branch (Python 3.11 or later).
+- [ ] Set the date in `CHANGELOG.md` when the release date is known.
+- [ ] The owner has merged the remaining changes (#277, #268, #269, #276 and #267)
+      and the version update into `main`. CI passes on the final commit, including
+      "Copilot release build (Apple silicon)".
+- [ ] Run `cargo xtask release-check v0.8.0` again on the commit selected for release.
 
-A candidate such as `v0.8.0-rc.1` needs that exact version in the manifests, and the final release
-needs another change to `0.8.0`. The tag builds all five platforms and publishes them as a
-prerelease that anyone can download. Arcnix does not offer prereleases as updates, and the website
-does not change. Someone who runs the candidate is **not** offered the final release of the same
-version, and has to install it by hand.
+Pushing `v0.8.0` starts the public release workflow for all five platforms. Users running
+`0.8.0-rc.1` must install `0.8.0` manually because the updater compares only major, minor
+and patch numbers.
 
 ### Upgrade from 0.7.4
 
@@ -203,7 +206,7 @@ Use a separate macOS account or Mac with test servers and a test API key. A rele
 
 - [ ] In 0.7.4, save a server with a password, one with a key passphrase, and a DeepSeek key.
       Check that connecting and Ask work. Keep a copy of the configuration file.
-- [ ] Replace the app with the candidate. The servers, groups and settings are all there.
+- [ ] Replace the app with the packaged build under test. The servers, groups and settings are all there.
 - [ ] macOS asks once for each saved password or key. After **Always Allow**, connecting and Ask
       work without typing them again, also after Arcnix is restarted.
 - [ ] After **Deny**, Arcnix says that it cannot read the key. It loses nothing and sends nothing.

@@ -13,7 +13,13 @@ The read-only copilot in releases for macOS on Apple silicon: `copilot-preview`,
 - **Delete all copilot data. Found while preparing, fixed:** Settings described it, but no build had the button. A test holds a conversation on this Mac, sees that it is on disk, that nothing is deleted while the runtime runs, and that nothing of it is left afterwards. A safety stop stays, because only Restart ends it.
 - **Upgrade.** A configuration written by 0.7.4 loads, keeps its counters, and its saved provider and key are used. The keychain entry of a saved SSH password still has the same name.
 - **The full suites.** Every Copilot feature set passes. One file edit test failed once, because the process number in its text held the digits it replaces. It passed three times when repeated, and #276 fixes it.
-- Not tested: a disk image with these features, macOS's Keychain question after an upgrade, a real provider account with these builds, and the checklist in [Releases](releasing.md#copilot-release-candidate).
+
+### 0.8.0-rc.1 on Apple silicon
+
+- Both the original disk image and the rebuild at `d415d0c` passed the packaging, signature and hardened runtime checks. After upgrading from 0.7.4, the candidate retained server profiles and settings. Denying SSH password access returned to manual entry without a new authentication attempt.
+- An isolated build using an in-memory DeepSeek key exercised consent on a test SSH server and this Mac. It also covered refusal, expiry, read-only behavior, deletion and restart. These checks do not establish that the packaged app can reuse saved credentials.
+- At `d415d0c`, 145 focused Rust tests and 15 release-tool tests passed. The WebKit panel displayed all history rows without vertical clipping in 12 English and Chinese layouts. Switching from DeepSeek to an unconfigured OpenAI profile cleared the previous transcript and pending card from the panel.
+- The [upgrade checklist](releasing.md#upgrade-from-074) still needs verification of access after approval, restart and rollback with real Keychain entries. The final `0.8.0` packages have not been tested.
 
 ## Approved Commands on This Mac, M3b (2026-12-23)
 
