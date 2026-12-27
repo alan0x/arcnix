@@ -2408,6 +2408,24 @@ mod tests {
         frame
     }
 
+    #[test]
+    fn queued_content_read_must_start_before_its_deadline() {
+        let rig = rig();
+        let received = Instant::now();
+        // A 42.25 s window leaves 250 ms to read, including time in the queue.
+        let deadline = received + Duration::from_millis(250);
+        let call = || windowed(read_frame("S"), 42_250);
+        let before = deadline - Duration::from_millis(1);
+        let Admitted::Read(ticket) = rig.executor.admit(G, &call(), received, before) else {
+            panic!("expected admission just before the deadline")
+        };
+        assert_eq!(ticket.deadline, deadline);
+        assert_eq!(
+            rig.executor.admit(G, &call(), received, deadline).handled(),
+            Some(Handled::Answered(Some(Kind::InsufficientTime)))
+        );
+    }
+
     /// D3 and D4: a read's deadline is absolute from the call's receipt. A metadata read gets 30
     /// seconds; a content read 60, but never so long that less than 30 seconds are left for the
     /// person, and is refused unread when even that is gone. A result at or past the deadline is
