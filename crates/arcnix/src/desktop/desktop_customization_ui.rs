@@ -472,10 +472,10 @@ pub(crate) fn launchers(ui: Ui, dock: bool) -> impl Widget {
 }
 
 const BUILT_IN_WALLPAPERS: [(Wallpaper, &str, &str); 8] = [
+    (Wallpaper::Clay, "Clay", "wallpaper-clay"),
     (Wallpaper::Prism, "Prism", "wallpaper-prism"),
     (Wallpaper::Valley, "Valley", "wallpaper-valley"),
     (Wallpaper::Tide, "Tide", "wallpaper-tide"),
-    (Wallpaper::Clay, "Clay", "wallpaper-clay"),
     (Wallpaper::Meadow, "Meadow", "wallpaper-meadow"),
     (Wallpaper::Fjord, "Fjord", "wallpaper-fjord"),
     (Wallpaper::Aurora, "Aurora", "wallpaper-aurora"),
@@ -524,7 +524,7 @@ fn wallpaper_class(wallpaper: &Wallpaper) -> &'static str {
     BUILT_IN_WALLPAPERS
         .iter()
         .find(|(picture, ..)| picture == wallpaper)
-        .map_or("wallpaper-prism", |(_, _, class)| *class)
+        .map_or(BUILT_IN_WALLPAPERS[0].2, |(_, _, class)| *class)
 }
 
 pub(crate) fn wallpaper_preview_class(wallpaper: &Wallpaper, dark: bool) -> &'static str {

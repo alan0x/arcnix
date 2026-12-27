@@ -1,27 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none" role="img" aria-labelledby="title desc">
   <title id="title">Arcnix</title>
-  <desc id="desc">Four single server units tilted at 45 degrees form a diamond around one central management hub. Transparent background.</desc>
-  <path d="M180 180L224 224M332 180L288 224M332 332L288 288M180 332L224 288" stroke="#168C80" stroke-width="24" stroke-linecap="round"/>
-  <circle cx="256" cy="256" r="56" fill="#168C80"/>
-  <circle cx="256" cy="256" r="22" fill="#EAF5FF"/>
-  <g transform="rotate(-45 148 148)">
-    <rect x="40" y="100" width="216" height="96" rx="26" fill="#32659C"/>
-    <circle cx="78" cy="148" r="13" fill="#96E5D2"/>
-    <path d="M130 148H218" stroke="#EAF5FF" stroke-width="18" stroke-linecap="round"/>
-  </g>
-  <g transform="rotate(45 364 148)">
-    <rect x="256" y="100" width="216" height="96" rx="26" fill="#244E7B"/>
-    <circle cx="294" cy="148" r="13" fill="#96E5D2"/>
-    <path d="M346 148H434" stroke="#EAF5FF" stroke-width="18" stroke-linecap="round"/>
-  </g>
-  <g transform="rotate(-45 364 364)">
-    <rect x="256" y="316" width="216" height="96" rx="26" fill="#32659C"/>
-    <circle cx="294" cy="364" r="13" fill="#96E5D2"/>
-    <path d="M346 364H434" stroke="#EAF5FF" stroke-width="18" stroke-linecap="round"/>
-  </g>
-  <g transform="rotate(45 148 364)">
-    <rect x="40" y="316" width="216" height="96" rx="26" fill="#244E7B"/>
-    <circle cx="78" cy="364" r="13" fill="#96E5D2"/>
-    <path d="M130 364H218" stroke="#EAF5FF" stroke-width="18" stroke-linecap="round"/>
-  </g>
+  <desc id="desc">Chiseled bull head monogram formed by rotating C 90 degrees counter-clockwise for the horns and V-brow crest, combined with an inverted A for the skull, ears, negative-space eyes, and hexagonal snout. Transparent background.</desc>
+  <path d="M 104 42 L 114 114 L 164 166 L 256 152 L 348 166 L 398 114 L 408 42 L 458 118 L 436 196 L 348 228 L 256 268 L 164 228 L 76 196 L 54 118 Z" fill="#E53924"/>
+  <polygon points="164,228 256,182 348,228 256,268" fill="#F4604C"/>
+  <path fill-rule="evenodd" clip-rule="evenodd" d="M 48 214 L 112 222 L 130 278 L 76 262 Z M 464 214 L 400 222 L 382 278 L 436 262 Z M 124 220 L 164 242 L 256 282 L 348 242 L 388 220 L 342 346 L 170 346 Z M 162 262 L 180 298 L 226 306 L 208 280 Z M 350 262 L 332 298 L 286 306 L 304 280 Z" fill="#181D26"/>
+  <path fill-rule="evenodd" clip-rule="evenodd" d="M 174 360 L 338 360 L 350 398 L 304 460 L 208 460 L 162 398 Z M 200 392 L 216 424 L 236 416 L 222 388 Z M 312 392 L 296 424 L 276 416 L 290 388 Z" fill="#E53924"/>
 </svg>

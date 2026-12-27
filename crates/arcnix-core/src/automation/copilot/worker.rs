@@ -272,7 +272,7 @@ impl Alignment {
 
     /// Best ordered alignment for every prefix of the live rows.
     fn scores(
-        live: impl Iterator<Item = usize> + ExactSizeIterator + Clone,
+        live: impl ExactSizeIterator<Item = usize> + Clone,
         saved: impl Iterator<Item = usize>,
         score: &impl Fn(usize, usize) -> Option<Self>,
     ) -> Vec<Self> {

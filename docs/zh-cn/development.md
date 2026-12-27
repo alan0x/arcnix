@@ -18,7 +18,7 @@ Rust 依赖的版本和 Git 来源统一在根 `Cargo.toml` 中声明。直接�
 
 ## 项目图标
 
-图标源文件为 [`arcnix.svg`](../../crates/arcnix/assets/arcnix.svg)，画布为 **512×512**，背景完全透明。四条单层服务器分别倾斜 ±45° 围成菱形，连接中央汇聚节点，表达多台服务器的统一管理。导航栏随主题使用同源的 `arcnix-dark.svg`／`arcnix-light.svg`，Windows 程序文件、窗口与任务栏使用通用蓝绿色版本的多尺寸 ICO。
+图标源文件为 [`arcnix.svg`](../../crates/arcnix/assets/arcnix.svg)，画布为 **512×512**，背景完全透明。造型由逆时针旋转 90° 的字母 **C**（折角战角与额心 V 型棱甲）与上下颠倒的字母 **A**（头骨、双耳、负空间牛眼与六边形赤红牛吻）组合形变为牛头徽标。导航栏随主题使用同源的 `arcnix-dark.svg`／`arcnix-light.svg`，Windows 程序文件、窗口与任务栏使用通用配色的多尺寸 ICO。
 
 修改 SVG 后运行 `python tools/generate_app_icon.py` 更新深浅主题 SVG、PNG 预览与 ICO（需要 `CairoSVG` 和 `Pillow`）；常规 Cargo 构建使用已生成的 ICO，无需 Python。
 

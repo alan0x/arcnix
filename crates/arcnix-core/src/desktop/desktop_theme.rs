@@ -143,8 +143,8 @@ impl IconFamily {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IconStyle {
-    #[default]
     Outline,
+    #[default]
     Filled,
 }
 
@@ -169,11 +169,11 @@ impl IconStyle {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Preset {
-    #[default]
     #[serde(alias = "mist", alias = "silk")]
     Prism,
     Valley,
     Tide,
+    #[default]
     Clay,
     Meadow,
     Fjord,
@@ -184,10 +184,10 @@ pub enum Preset {
 
 impl Preset {
     pub const ALL: [Self; 8] = [
+        Self::Clay,
         Self::Prism,
         Self::Valley,
         Self::Tide,
-        Self::Clay,
         Self::Meadow,
         Self::Fjord,
         Self::Aurora,
@@ -229,9 +229,9 @@ impl Preset {
             ),
             Self::Clay => (
                 Wallpaper::Clay,
-                [158, 86, 102],
-                [208, 144, 160],
-                IconStyle::Outline,
+                [229, 57, 36],
+                [255, 128, 110],
+                IconStyle::Filled,
             ),
             Self::Meadow => (
                 Wallpaper::Meadow,
@@ -449,7 +449,16 @@ impl Theme {
         use ColorRole::*;
         let (base, surface, input, border, text, muted, error) = if dark {
             match self.preset {
-                Preset::Tide | Preset::Clay => (
+                Preset::Clay => (
+                    [17, 21, 30],
+                    [28, 34, 46],
+                    [20, 25, 36],
+                    [58, 66, 81],
+                    [244, 245, 249],
+                    [181, 190, 206],
+                    [255, 148, 168],
+                ),
+                Preset::Tide => (
                     [23, 21, 20],
                     [31, 28, 27],
                     [24, 22, 21],
@@ -497,7 +506,16 @@ impl Theme {
                     [83, 97, 108],
                     [163, 62, 70],
                 ),
-                Preset::Tide | Preset::Clay => (
+                Preset::Clay => (
+                    [246, 239, 231],
+                    [255, 252, 248],
+                    [255, 255, 255],
+                    [222, 211, 202],
+                    [32, 40, 55],
+                    [94, 94, 103],
+                    [166, 25, 64],
+                ),
+                Preset::Tide => (
                     [246, 242, 236],
                     [253, 251, 248],
                     [255, 254, 252],
@@ -540,6 +558,10 @@ impl Theme {
         // gives warm grays even when the application's base palette is blue.
         let tint = |color: [u8; 3], percent| {
             main.map_or(Rgb(color), |accent| {
+                // Keep Clay's porcelain and slate undertones under the red accent.
+                if self.preset == Preset::Clay {
+                    return Rgb(color).mix(accent, percent / 4);
+                }
                 let [r, g, b] = color.map(u32::from);
                 let gray = ((21 * r + 72 * g + 7 * b + 50) / 100) as u8;
                 Rgb([gray; 3]).mix(accent, percent)
@@ -911,7 +933,9 @@ mod tests {
             .appearance
             .themes
             .editable(prefs.appearance.wallpaper.as_ref(), prefs.theme);
-        assert_eq!(theme.resolve(), Preset::Prism.theme());
+        assert_eq!(Preset::ALL[0], Preset::Clay);
+        assert_eq!(theme.resolve(), Preset::Clay.theme());
+        assert_eq!(Wallpaper::default(), Wallpaper::Clay);
         assert!(!prefs.appearance.show_server);
         assert!(prefs.appearance.show_apps);
         assert!(parse_preferences(r#"{"version":2}"#).is_err());
@@ -931,12 +955,16 @@ mod tests {
     }
 
     #[test]
-    fn retired_theme_settings_resolve_and_serialize_as_prism() -> Result<()> {
-        for name in ["mist", "silk"] {
+    fn explicit_prism_and_its_aliases_still_resolve_and_serialize_as_prism() -> Result<()> {
+        for name in ["prism", "mist", "silk"] {
             let config = format!(r#"{{"appearance":{{"theme":"{name}","wallpaper":"{name}"}}}}"#);
             let prefs = parse_preferences(&config)?;
             assert_eq!(prefs.appearance.theme, Some(Preset::Prism));
             assert_eq!(prefs.appearance.wallpaper, Some(Wallpaper::Prism));
+            assert_eq!(
+                prefs.appearance.theme_settings(prefs.theme).resolve(),
+                Preset::Prism.theme()
+            );
             let appearance = serde_json::to_value(&prefs.appearance)?;
             assert_eq!(appearance["theme"], "prism");
             assert_eq!(appearance["wallpaper"], "prism");
@@ -1063,7 +1091,7 @@ mod tests {
             &Wallpaper::Remote("/home/demo/removed.png".into())
         );
         assert_eq!(theme.icon_family, IconFamily::Line);
-        assert_eq!(theme.icons, IconStyle::Outline);
+        assert_eq!(theme.icons, IconStyle::Filled);
         assert_eq!(theme.mode, Mode::Dark);
         assert_eq!(theme.accent, None);
         assert_eq!(

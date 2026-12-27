@@ -1,6 +1,13 @@
 """Regenerate Windows/preview assets from the 512x512 SVG (CairoSVG + Pillow)."""
 from io import BytesIO
+import os
 from pathlib import Path
+
+for candidate in (r"C:\Program Files\Inkscape\bin", r"C:\Program Files\GTK3-Runtime Win64\bin"):
+    if Path(candidate).is_dir():
+        os.environ["PATH"] = f"{candidate}{os.pathsep}{os.environ.get('PATH', '')}"
+        if hasattr(os, "add_dll_directory"):
+            os.add_dll_directory(candidate)
 
 import cairosvg
 from PIL import Image
@@ -13,8 +20,8 @@ ASSETS = ROOT / "crates/arcnix/assets"
 def main():
     source = (ASSETS / "arcnix.svg").read_text(encoding="utf-8")
     for name, palette in {
-        "dark": {"#538DD0": "#E0F2FC", "#3269AC": "#BCE6F0", "#A7F0DC": "#168C80", "#EAF5FF": "#244E7B", "#36AE99": "#6FE0C1"},
-        "light": {"#538DD0": "#32659C", "#3269AC": "#244E7B", "#A7F0DC": "#96E5D2", "#EAF5FF": "#EAF5FF", "#36AE99": "#168C80"},
+        "dark": {"#EC432E": "#FF5A43", "#F86A56": "#FF806E", "#252D3D": "#EEF3F8"},
+        "light": {"#EC432E": "#E53924", "#F86A56": "#F4604C", "#252D3D": "#181D26"},
     }.items():
         variant = source
         for old, new in palette.items():
