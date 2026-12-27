@@ -350,7 +350,7 @@ pub(crate) fn controls(ui: Ui) -> impl Widget {
                             &ui,
                             "Color scheme",
                             &[
-                                (Theme::System, "Auto"),
+                                (Theme::System, "Follow app"),
                                 (Theme::Light, "Light"),
                                 (Theme::Dark, "Dark"),
                             ],

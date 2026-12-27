@@ -292,7 +292,7 @@ def main():
 
             button('Region & language').click()
             expect(panel.locator('.setting-file-size-units:visible')).to_be_visible()
-            expect(panel.locator('.setting-display-language:visible')).to_have_text('Follow app language')
+            expect(panel.locator('.setting-display-language:visible')).to_have_text('Follow app')
             expect(panel.get_by_text(language_scope, exact=True)).to_be_visible()
             panel.locator('.setting-display-language:visible').click()
             page.get_by_role('option', name='简体中文', exact=True).click()
@@ -311,8 +311,8 @@ def main():
 
             eventually(lambda: read_desktop_settings(west_prefs).get('language') == 'English')
             panel.get_by_role('combobox', name='Display language').click()
-            page.get_by_role('option', name='Follow app language', exact=True).click()
-            expect(panel.get_by_role('combobox', name='Display language')).to_have_text('Follow app language')
+            page.get_by_role('option', name='Follow app', exact=True).click()
+            expect(panel.get_by_role('combobox', name='Display language')).to_have_text('Follow app')
             eventually(lambda: read_desktop_settings(west_prefs).get('language') is None)
 
             set_desktop_mode(panel, 'Dark')

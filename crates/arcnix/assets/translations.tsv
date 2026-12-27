@@ -878,7 +878,6 @@ SSH 保活	SSH keepalive
 稍后	Later
 
 服务器传输默认策略	Transfer defaults
-继承应用默认值	Inherit application default
 修改将保存在此服务器上并用于后续传输，正在进行的传输保持原有选择。	Changes are saved for this server and affect future transfers. Active transfers keep their current choices.
 该服务器的文件冲突处理已恢复为全局默认设置	File conflict handling for this server now inherits the application defaults
 关于	About
@@ -2019,13 +2018,13 @@ SIGKILL 会立即结束此进程，未保存的数据可能丢失。此进程的
 固定全屏状态条	Pin fullscreen bar
 Docker	Docker
 桌面设置	Desktop settings
-跟随应用	Follow application
+跟随应用	Follow app
 重新加载设置	Reload settings
 检测应用	Detect applications
 已保存到服务器	Saved on server
 检测到 Docker	Docker detected
 未检测到 Docker	Docker not detected
-为当前 SSH 用户保存到 ~/.arcnix/desktop/。选择自动配色会跟随客户端。其他服务器和用户各自保存设置。	Saved under ~/.arcnix/desktop/ for this SSH user. The Auto color scheme follows the client app. Other servers and users keep their own settings.
+为当前 SSH 用户保存到 ~/.arcnix/desktop/。配色方案选择“跟随应用”时，桌面使用应用当前的配色方案。其他服务器和用户各自保存设置。	Saved under ~/.arcnix/desktop/ for this SSH user. Choose “Follow app” to match the app’s color scheme. Other servers and users keep their own settings.
 容器	Containers
 卷	Volumes
 端口	Ports
@@ -2710,7 +2709,6 @@ Player 无法识别受支持的视频格式	Player could not identify a supporte
 新建终端标签页时使用的 Shell。	Shell used when opening a new terminal tab.
 末尾	At the end
 当前标签之后	After current tab
-自动	Auto
 图标	Icons
 图标系列	Icon family
 图标底板	Tile background
@@ -2859,7 +2857,6 @@ Linux 目录	Linux directory
 默认音量	Default volume
 播放速度	Playback speed
 字体	Font family
-自动选择	Automatic
 系统等宽字体	System monospace
 以管理员身份复制以下项目。	Copy the following items as administrator.
 以管理员身份为以下项目制作副本。	Duplicate the following items as administrator.
@@ -3784,7 +3781,6 @@ Redis 未配置明文端口或 Unix 套接字	Redis has no configured plaintext 
 恢复窗口概览默认设置	Restore default window overview
 恢复程序坞默认图标	Restore default dock icons
 恢复状态栏默认设置	Restore status bar defaults
-跟随应用语言	Follow app language
 恢复默认时间格式	Restore default time format
 使用应用的刷新间隔	Use application refresh interval
 恢复默认文件关联	Restore default file associations

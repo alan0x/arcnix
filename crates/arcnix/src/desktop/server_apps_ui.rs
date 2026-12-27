@@ -1114,13 +1114,13 @@ fn general_settings(ui: Ui) -> impl Widget {
             settings::restore_desktop_defaults(&ui, "Use application refresh interval", |prefs| prefs.resource_interval_seconds = None),
         )))
       .fill(settings::card(settings::select(&ui, true, "Resource refresh interval",
-            std::iter::once((None, "Follow application".to_string())).chain(
+            std::iter::once((None, "Follow app".to_string())).chain(
                 AppSettings::RESOURCE_INTERVALS.into_iter().map(|n| (Some(n), format!("Every {n} s")))),
             |s| current(s).resource_interval_seconds, preferences_ready,
             |ui, seconds| ui.save_desktop_interval(seconds)))),
       col().class("desktop-settings-group").fill(row().class("section-heading").fill((
             text().class("section-title").content(i18n::bind("Server desktop")),
-            help_ui::tip("Server desktop settings", "Saved under ~/.arcnix/desktop/ for this SSH user. The Auto color scheme follows the client app. Other servers and users keep their own settings."),
+            help_ui::tip("Server desktop settings", "Saved under ~/.arcnix/desktop/ for this SSH user. Choose “Follow app” to match the app’s color scheme. Other servers and users keep their own settings."),
         )))
       .fill(settings::card((
         row().class("choice-list").fill((

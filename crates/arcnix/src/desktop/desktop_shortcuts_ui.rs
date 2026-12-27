@@ -395,7 +395,7 @@ fn shortcut_controls(ui: Ui, terms: Bond<String>, search: impl Widget) -> impl W
         col().class("desktop-settings-card desktop-shortcut-scheme").fill((
             desktop_customization_ui::settings_row("Shortcut scheme",
                 settings::select(&ui, true, "Shortcut scheme",
-                    [(Scheme::Auto, "Auto"), (Scheme::Windows, "Windows"), (Scheme::MacOs, "macOS")],
+                    [(Scheme::Auto, "Follow system"), (Scheme::Windows, "Windows"), (Scheme::MacOs, "macOS")],
                     |s| s.config.settings.shortcut_scheme, |_| true, |ui, scheme| {
                         ui.update_preferences(|settings| settings.shortcut_scheme = scheme);
                         ui.state.revise(|s| {

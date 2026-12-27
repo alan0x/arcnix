@@ -683,7 +683,7 @@ Linux SSH 桌面按数据的共享范围和用途选择目录。桌面配置的�
 
 **Desktop** 将图标流向、起始方向、大小及主文件夹和回收站开关保存在 `preferences/desktop.json` 的 `layout`。在 **Settings → Dock** 可设置 Dock 的位置、样式、图标大小、时钟及固定快捷方式。右键 Dock 中的 Settings 图标可以直达 Dock 设置。文件类应用的 Dock 菜单列出已打开的窗口或文档，选中条目即可恢复对应窗口。「应用窗口总览」默认开启。单击后台应用的 Dock 图标会切换到该应用；单击当前活跃应用的 Dock 图标，可平铺该应用的所有窗口，包括最小化窗口。点选窗口或用方向键和 Enter 选择；按 Esc、点空白处或关闭按钮可退出。窗口保留原有大小和位置。Dock 设置保存在 `apps/dock.json`。从同一 SSH 桌面的 Files 拖到桌面时，默认或按 Shift 移动，Ctrl 复制，Alt 或 Ctrl+Shift 在远端 `Desktop` 目录创建符号链接。复制和移动继续使用 Files 的文件操作及冲突处理。
 
-桌面 **Region & language** 将界面语言保存在远端 `~/.arcnix/desktop/system.json`，选择**跟随应用语言**或未设置时，使用 Arcnix 当前的界面语言。数字和文件大小格式沿用客户端偏好。**Date & time** 仅在识别到系统的时区名称时提供时区选择，在 systemd 上通过 `timedatectl set-timezone` 保存，在其他 Linux 上更新系统时区链接及已有的兼容文件。修改系统时区需要 root 或可非交互使用的 sudo。12／24 小时制可在 **Date & time** 设置。Dock 位于左侧或右侧时，**Dock clock** 可设置星期、日期和秒数。时钟的显示选项保存在 `system.json` 的 `clock` 中。客户端的更新检查位于主设置的 **Updates**。
+桌面 **Region & language** 将界面语言保存在远端 `~/.arcnix/desktop/system.json`，选择**跟随应用**或未设置时，使用 Arcnix 当前的界面语言。数字和文件大小格式沿用客户端偏好。**Date & time** 仅在识别到系统的时区名称时提供时区选择，在 systemd 上通过 `timedatectl set-timezone` 保存，在其他 Linux 上更新系统时区链接及已有的兼容文件。修改系统时区需要 root 或可非交互使用的 sudo。12／24 小时制可在 **Date & time** 设置。Dock 位于左侧或右侧时，**Dock clock** 可设置星期、日期和秒数。时钟的显示选项保存在 `system.json` 的 `clock` 中。客户端的更新检查位于主设置的 **Updates**。
 
 **Image Viewer** 是 PNG、JPEG、WebP、GIF、BMP、AVIF 和 SVG 的建议默认应用。可以从 Files 双击图片，或在查看器中选择「打开图片」。单张上限为 8 MiB。左右方向键切换同目录图片，滚轮缩放，放大后可以拖动。按 0 适应窗口，按 1 恢复实际大小，R 和 Shift+R 分别向右和向左旋转。按 F 在 Desktop 区域内全屏查看，点击退出全屏按钮或按 Esc 可恢复原窗口。
 

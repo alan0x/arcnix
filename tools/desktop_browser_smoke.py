@@ -462,7 +462,7 @@ def main():
                 ('Aurora', 'Dark'), ('Seaside', 'Light'), ('Aurora', 'Dark'), ('Fjord', 'Light'),
             ], start=1):
                 settings.get_by_role('button', name=choice, exact=True).click()
-                expect(settings.locator('.setting-color-scheme:visible').get_by_role('radio', checked=True)).to_have_accessible_name('Auto')
+                expect(settings.locator('.setting-color-scheme:visible').get_by_role('radio', checked=True)).to_have_accessible_name('Follow app')
                 if effective == 'Dark':
                     settings.locator('.setting-color-scheme:visible').get_by_role('radio', name='Dark', exact=True).check()
                 title = f'{effective} page ({count})'

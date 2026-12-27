@@ -128,7 +128,7 @@ pub(crate) fn region(ui: Ui) -> impl Widget {
                     true,
                     ("Display language", settings::ControlStyle::Dropdown),
                     [
-                        (None, "Follow app language"),
+                        (None, "Follow app"),
                         (Some(Language::English), "English"),
                         (Some(Language::SimplifiedChinese), "简体中文"),
                     ],
