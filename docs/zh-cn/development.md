@@ -75,7 +75,7 @@ cargo run --locked -p arcnix --bin arcnix -- --config ./my-config.json
 
 调试构建可在具有图形会话、Node.js 22+ 和 Paramiko 的 Ubuntu 上运行 `python tools/ubuntu_browser_smoke.py --exe target/debug/arcnix`。脚本使用独立配置与回环 SSH/HTTP/TLS fixture，验证桌面图标、连接保持、远端名称与资源、证书错误、标签页、遮挡和服务器 cookie 隔离；有效 HTTPS 使用 `example.com`。默认验证 X11 与 Wayland，也可用 `--backend x11` 或 `--backend wayland` 指定当前可用的显示后端。结果保存在 `artifacts/ubuntu-issues/runtime`。
 
-界面和状态逻辑由 Rust 编写，Glory Wry 使用系统 WebView 作为桌面渲染宿主；无需 Web 服务器或远程 Agent。Glory 来自 `glory-rs/glory` 的 `main` 分支，SSH2 来自 `glory-rs/ssh2-rs` 的 `master` 分支，具体提交由 `Cargo.lock` 锁定。Sapid 和 Kartis 使用 `0.13.0`。无需另外检出这两个仓库。
+界面和状态逻辑由 Rust 编写。Glory Wry 使用系统 WebView 渲染桌面界面，无需 Web 服务器或远程 Agent。Cargo 从 crates.io 获取 Glory、Sapid 和 Kartis，从 `glory-rs/ssh2-rs` 的 `master` 分支获取 SSH2。具体版本和 SSH2 提交由 `Cargo.lock` 锁定，无需另外检出仓库。
 
 ### 发布版本中的 Copilot
 
