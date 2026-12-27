@@ -18,7 +18,7 @@ First-party crates inherit the `Apache-2.0` license identifier through `license.
 
 ## Project icon
 
-The icon source file is [`arcnix.svg`](../../crates/arcnix/assets/arcnix.svg). The canvas is **512×512** with a fully transparent background. Four single-layer servers, each tilted ±45°, form a diamond and connect to a central hub node, expressing unified management of multiple servers. The navigation bar uses the same-source `arcnix-dark.svg` / `arcnix-light.svg` according to the theme; the Windows executable, window, and taskbar use a multi-size ICO in the common blue-green version.
+The icon source file is [`arcnix.svg`](../../crates/arcnix/assets/arcnix.svg). The canvas is **512×512** with a fully transparent background. The bull-head emblem combines a 90° counter-clockwise rotated **C** (chiseled crimson horns and V-brow crest) with an inverted **A** (skull, ears, negative-space eyes, and hexagonal snout). The navigation bar uses the same-source `arcnix-dark.svg` / `arcnix-light.svg` according to the theme; the Windows executable, window, and taskbar use a multi-size ICO generated from the base variant.
 
 After modifying the SVG, run `python tools/generate_app_icon.py` to update the dark/light theme SVGs, PNG previews, and ICO (requires `CairoSVG` and `Pillow`). Regular Cargo builds use the already generated ICO and do not need Python.
 

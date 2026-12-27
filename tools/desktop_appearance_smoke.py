@@ -89,16 +89,18 @@ def check_appearance_choices(panel):
     panel.page.emulate_media(reduced_motion=None)
     gallery = panel.get_by_role('group', name='Wallpaper', exact=True)
     presets = {
+        'Clay': ('clay-light', 'clay-dark'),
         'Prism': ('prism-light', 'prism-dark'),
         'Valley': ('valley-light', 'valley-dark'),
         'Tide': ('tide-light', 'tide-dark'),
-        'Clay': ('clay-light', 'clay-dark'),
         'Meadow': ('meadow-light', 'meadow-dark'),
         'Fjord': ('fjord-daylight', 'fjord'),
         'Aurora': ('aurora-twilight', 'aurora-night'),
         'Seaside': ('seaside-sunrise', 'seaside-moonrise'),
     }
     expect(gallery.locator('.wallpaper-choice')).to_have_text([''] * len(presets))
+    for index, name in enumerate(presets):
+        expect(gallery.locator('.wallpaper-choice').nth(index)).to_have_accessible_name(f'{name} wallpaper')
     selected_wallpaper = gallery.locator('.wallpaper-choice[aria-pressed=true]')
     background = panel.page.locator('.desktop-wallpaper-art')
     preset_accents = set()
@@ -182,9 +184,9 @@ def main():
             panel = page.locator('.desktop-settings-page')
             desktop = page.locator('.server-desktop')
             grid = desktop.locator('.desktop-shortcuts')
-            expect(desktop).to_have_attribute('data-desktop-icon-style', 'outline')
+            expect(desktop).to_have_attribute('data-desktop-icon-style', 'filled')
             expect(desktop).to_have_class('server-desktop theme-light desktop-light')
-            expect(desktop.locator('.desktop-wallpaper-art.wallpaper-prism')).to_have_count(1)
+            expect(desktop.locator('.desktop-wallpaper-art.wallpaper-clay')).to_have_count(1)
             expect(desktop.locator('.desktop-wallpaper-copy')).to_have_count(0)
             assert theme_file.read_text(encoding='utf-8') == legacy
             assert desktop_settings_dir(theme_file) is None

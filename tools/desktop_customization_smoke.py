@@ -413,7 +413,7 @@ def main():
             expect(desktop_button('Monitor')).to_be_visible()
             expect(desktop_button('Terminal')).to_be_visible()
             settings().get_by_role('button', name='Appearance', exact=True).click()
-            new_presets = ['Prism', 'Valley', 'Tide', 'Clay', 'Meadow']
+            new_presets = ['Clay', 'Prism', 'Valley', 'Tide', 'Meadow']
             expect(settings().locator('.theme-preset-select')).to_have_text(new_presets + ['Fjord', 'Aurora', 'Seaside'])
             art = p.locator('.desktop-wallpaper-art')
             scheme = settings().get_by_role('radiogroup', name='Color scheme', exact=True)
@@ -427,9 +427,9 @@ def main():
                 has=p.get_by_role('group', name='Themes', exact=True),
             )
             themes.get_by_role('button', name='Restore default theme', exact=True).click()
-            expect(settings().get_by_role('button', name='Prism', exact=True)).to_have_attribute('aria-pressed', 'true')
+            expect(settings().get_by_role('button', name='Clay', exact=True)).to_have_attribute('aria-pressed', 'true')
             expect(scheme.get_by_role('radio', checked=True)).to_have_accessible_name('Auto')
-            check_wallpaper(art, 'prism-light')
+            check_wallpaper(art, 'clay-light')
             seaside = settings().get_by_role('button', name='Seaside', exact=True)
             p.emulate_media(reduced_motion='no-preference')
             p.evaluate("""() => {

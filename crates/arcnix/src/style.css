@@ -682,10 +682,10 @@ input.sapid-text-field:disabled { color: var(--muted); cursor: default; }
   background: #2d1508 url("/wallpapers/tide-dark.webp") center / cover no-repeat;
 }
 .wallpaper-clay, .wallpaper-clay-light {
-  background: #f5e5d3 url("/wallpapers/clay-light.webp") center / cover no-repeat;
+  background: #f5e5d7 url("/wallpapers/clay-light.webp") center / cover no-repeat;
 }
 .desktop-dark .wallpaper-clay, .wallpaper-clay-dark {
-  background: #241b26 url("/wallpapers/clay-dark.webp") center / cover no-repeat;
+  background: #151b25 url("/wallpapers/clay-dark.webp") center / cover no-repeat;
 }
 .wallpaper-meadow, .wallpaper-meadow-light {
   background: #adb4aa url("/wallpapers/meadow-light.webp") center / cover no-repeat;
