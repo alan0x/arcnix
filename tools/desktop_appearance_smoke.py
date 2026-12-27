@@ -611,7 +611,7 @@ def main():
             link = grid.get_by_role('button', name='Linked folder alias', exact=True)
             expect(link).to_be_visible()
             app.show_desktop()
-            link.click()
+            link.dblclick()
             expect(app.file('inside.txt')).to_be_visible()
             assert (peer.root / 'Linked folder/inside.txt').is_file()
 
