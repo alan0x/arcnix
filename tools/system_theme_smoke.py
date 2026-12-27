@@ -1,6 +1,7 @@
 """Check native Windows app colors and explicit overrides in the real WebView."""
 import argparse
 import json
+import re
 import time
 import winreg
 from pathlib import Path
@@ -17,7 +18,9 @@ def main():
                         r'Software\Microsoft\Windows\CurrentVersion\Themes\Personalize') as key:
         native = 'light' if winreg.QueryValueEx(key, 'AppsUseLightTheme')[0] else 'dark'
     opposite = 'dark' if native == 'light' else 'light'
-    config = dict(version=1, config=dict(groups=[], servers=[], trusted_hosts=[]))
+    config = dict(version=1, config=dict(groups=[], servers=[], trusted_hosts=[], settings=dict(
+        language='English', default_ssh_import_prompt_seen=True,
+        show_hidden_files=True, resource_interval_seconds=3)))
     with Desktop(output, config, binary=args.exe) as app:
         def settings():
             app.page.locator('.settings-link').click()
@@ -55,6 +58,17 @@ def main():
         check(native)
         choices = settings()
         expect(choices.get_by_role('radio', checked=True)).to_have_accessible_name('跟随系统')
+
+        select_app_language(app.page, '跟随系统')
+        language = app.page.locator('.setting-language:visible')
+        expect(language).to_have_text(re.compile(r'^(Follow system|跟随系统)$'))
+        system_label = language.inner_text().strip()
+        assert json.loads(app.config.read_text(encoding='utf-8'))['config']['settings']['language'] is None
+        app.stop()
+        app.launch()
+        choices = settings()
+        expect(app.page.locator('.setting-language:visible')).to_have_text(system_label)
+        select_app_language(app.page, '简体中文')
 
         choices.get_by_role('radio', name='浅色' if opposite == 'light' else '深色', exact=True).check()
         check(opposite)

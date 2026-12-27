@@ -154,6 +154,7 @@ dependencies = [
  "sha2 0.10.9",
  "similar",
  "ssh2",
+ "sys-locale",
  "tempfile",
  "time",
  "tokio",
@@ -4359,6 +4360,15 @@ source = "git+https://github.com/taidge/syntra?rev=84ac415640cf8bc336dec07f8103e
 dependencies = [
  "js-sys",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "sys-locale"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8eab9a99a024a169fe8a903cf9d4a3b3601109bcc13bd9e3c6fff259138626c4"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

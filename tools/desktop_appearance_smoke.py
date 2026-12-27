@@ -384,7 +384,7 @@ def main():
             check_interval_style('seaside')
             button('Region & language').click()
             region = panel.locator('.desktop-region')
-            expect(region.locator('.setting-display-language:visible')).to_have_text('Auto')
+            expect(region.locator('.setting-display-language:visible')).to_have_text('Follow app language')
             assert region.evaluate('''region => {
                 const desktop = region.closest('.server-desktop');
                 const color = el => getComputedStyle(el).color;

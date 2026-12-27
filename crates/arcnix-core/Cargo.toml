@@ -38,6 +38,7 @@ percent-encoding.workspace = true
 time = { workspace = true, features = ["formatting", "local-offset", "parsing"] }
 anyhow.workspace = true
 serde.workspace = true
+sys-locale.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 directories.workspace = true
 # WinCNG cannot authenticate Ed25519 keys. Build and statically link OpenSSL

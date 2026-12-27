@@ -2763,7 +2763,7 @@ Player 无法识别受支持的视频格式	Player could not identify a supporte
 日期与时间	Date & time
 界面语言	Interface language
 显示语言	Display language
-选择“自动”会跟随 Arcnix 应用的语言。此设置仅对当前桌面生效。	Auto follows the Arcnix app language. This setting applies only to this desktop.
+此设置仅对当前桌面生效。	This setting applies only to this desktop.
 服务器未安装选中的语言环境	The selected language is not installed on the server
 服务器的 LC_ALL 覆盖了默认语言。请移除该覆盖后再修改。	The server locale has an LC_ALL override. Remove it before changing the default language.
 无法读取服务器语言：{}	Cannot read the server locale: {}
@@ -3784,7 +3784,7 @@ Redis 未配置明文端口或 Unix 套接字	Redis has no configured plaintext 
 恢复窗口概览默认设置	Restore default window overview
 恢复程序坞默认图标	Restore default dock icons
 恢复状态栏默认设置	Restore status bar defaults
-跟随应用语言	Use application language
+跟随应用语言	Follow app language
 恢复默认时间格式	Restore default time format
 使用应用的刷新间隔	Use application refresh interval
 恢复默认文件关联	Restore default file associations
