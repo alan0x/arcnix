@@ -200,7 +200,7 @@ pub(crate) fn drawer(ui: &Ui, page: WorkspacePage) -> impl Widget + use<> {
                     ui,
                     "Font family",
                     vec![
-                        (TerminalFont::Automatic, "Automatic"),
+                        (TerminalFont::Automatic, "Default"),
                         (TerminalFont::System, "System monospace"),
                         (TerminalFont::Consolas, "Consolas"),
                         (TerminalFont::Menlo, "Menlo"),

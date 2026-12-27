@@ -861,7 +861,7 @@ pub(crate) fn server_tabs(ui: Ui) -> impl Widget {
 fn server_policy(ui: Ui, direction: TransferDirection) -> impl Widget {
     row().class("choice-list").fill(
         each(vec![
-            (None, "Inherit application default"),
+            (None, "Follow app"),
             (Some(ExistingFileAction::Ask), "Ask every time"),
             (Some(ExistingFileAction::Overwrite), "Overwrite"),
             (Some(ExistingFileAction::Skip), "Skip"),

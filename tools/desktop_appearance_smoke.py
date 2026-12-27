@@ -150,7 +150,7 @@ def check_appearance_choices(panel):
             if preset == 'Aurora':
                 assert background.evaluate('el => el.getAnimations({subtree: true}).length') == 0
             if preset == 'Aurora' and mode == 'Dark':
-                panel.locator('.setting-color-scheme:visible').get_by_role('radio', name='Auto', exact=True).check()
+                panel.locator('.setting-color-scheme:visible').get_by_role('radio', name='Follow app', exact=True).check()
                 expect(selected_wallpaper).to_have_attribute('aria-label', 'Aurora wallpaper')
                 expect(background).to_have_class('desktop-wallpaper-art wallpaper-aurora')
     assert len(preset_accents) == 2 * len(presets)
@@ -248,11 +248,11 @@ def main():
             def check_interval_style(theme):
                 button('General').click()
                 control = panel.get_by_role('combobox', name='Resource refresh interval')
-                expect(control).to_have_text('Follow application')
+                expect(control).to_have_text('Follow app')
                 control.click()
                 options = page.get_by_role('option')
                 expect(options).to_have_count(5)
-                for index, label in enumerate(['Follow application', 'Every 3 s', 'Every 5 s', 'Every 10 s', 'Every 30 s']):
+                for index, label in enumerate(['Follow app', 'Every 3 s', 'Every 5 s', 'Every 10 s', 'Every 30 s']):
                     expect(options.nth(index)).to_have_accessible_name(label)
                 page.keyboard.press('Escape')
                 expect(control).to_have_css('color', desktop.evaluate('el => getComputedStyle(el).color'))
@@ -366,9 +366,9 @@ def main():
             scheme_options = scheme.get_by_role('radio')
             icon_options = panel.get_by_role('radiogroup', name='Tile background').get_by_role('radio')
             default_scheme = scheme.get_by_role('radio', checked=True)
-            expect_radio_options(scheme_options, ['Auto', 'Light', 'Dark'])
+            expect_radio_options(scheme_options, ['Follow app', 'Light', 'Dark'])
             expect_radio_options(icon_options, ['Gradient', 'Solid color'])
-            expect(default_scheme).to_have_accessible_name('Auto')
+            expect(default_scheme).to_have_accessible_name('Follow app')
             panel.locator('.setting-color-scheme:visible').get_by_role('radio', name='Dark', exact=True).check()
             expect(desktop).to_have_class('server-desktop theme-dark desktop-dark')
             expect(panel.locator('.setting-tile-background:visible').get_by_role('radio', checked=True)).to_have_accessible_name('Gradient')
@@ -377,14 +377,14 @@ def main():
             button('Seaside').click()
             expect(desktop).to_have_attribute('data-desktop-icon-style', 'filled')
             seaside_accent = panel.get_by_role('textbox', name='Accent color', exact=True).input_value()
-            expect(default_scheme).to_have_accessible_name('Auto')
+            expect(default_scheme).to_have_accessible_name('Follow app')
             expect(desktop).to_have_class('server-desktop theme-light desktop-light')
             expect(panel.locator('.setting-tile-background:visible').get_by_role('radio', checked=True)).to_have_accessible_name('Solid color')
             check_filled_icons()
             check_interval_style('seaside')
             button('Region & language').click()
             region = panel.locator('.desktop-region')
-            expect(region.locator('.setting-display-language:visible')).to_have_text('Follow app language')
+            expect(region.locator('.setting-display-language:visible')).to_have_text('Follow app')
             assert region.evaluate('''region => {
                 const desktop = region.closest('.server-desktop');
                 const color = el => getComputedStyle(el).color;
@@ -404,7 +404,7 @@ def main():
             active_theme = themes.locator('button[aria-pressed=true]')
             expect(active_theme).to_have_count(1)
             expect(button('Fjord')).to_have_attribute('aria-pressed', 'true')
-            expect(default_scheme).to_have_accessible_name('Auto')
+            expect(default_scheme).to_have_accessible_name('Follow app')
             accent = panel.get_by_role('textbox', name='Accent color', exact=True)
             fjord_accent = accent.input_value()
             panel.locator('.setting-color-scheme:visible').get_by_role('radio', name='Light', exact=True).check()
@@ -415,7 +415,7 @@ def main():
             button('Seaside wallpaper').click()
             expect(desktop.locator('.desktop-wallpaper-art')).to_have_class('desktop-wallpaper-art wallpaper-seaside')
             button('Fjord').click()
-            expect(default_scheme).to_have_accessible_name('Auto')
+            expect(default_scheme).to_have_accessible_name('Follow app')
             expect(active_theme).to_have_text('Fjord')
             expect(accent).to_have_value(fjord_accent)
             expect(panel.locator('.setting-icon-family:visible').get_by_role('radio', checked=True)).to_have_accessible_name('Line icons')
@@ -461,7 +461,7 @@ def main():
             expect(desktop.locator('.desktop-wallpaper-art')).to_have_class('desktop-wallpaper-art wallpaper-seaside')
             expect(accent).to_have_value(seaside_accent)
             expect(panel.locator('.setting-icon-family:visible').get_by_role('radio', checked=True)).to_have_accessible_name('Line icons')
-            expect(default_scheme).to_have_accessible_name('Auto')
+            expect(default_scheme).to_have_accessible_name('Follow app')
             expect(desktop).to_have_attribute('data-desktop-icon-style', 'filled')
             expect(desktop).to_have_class('server-desktop theme-light desktop-light')
             expect(desktop).not_to_have_css('color', dark_text)

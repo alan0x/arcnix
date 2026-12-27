@@ -420,7 +420,7 @@ def main():
             for preset in new_presets:
                 choice = settings().get_by_role('button', name=preset, exact=True)
                 choice.click()
-                expect(scheme.get_by_role('radio', checked=True)).to_have_accessible_name('Auto')
+                expect(scheme.get_by_role('radio', checked=True)).to_have_accessible_name('Follow app')
                 slug = preset.lower()
                 check_wallpaper_pair(settings(), preset, f'{slug}-light', f'{slug}-dark')
             themes = settings().locator('.desktop-settings-group').filter(
@@ -428,7 +428,7 @@ def main():
             )
             themes.get_by_role('button', name='Restore default theme', exact=True).click()
             expect(settings().get_by_role('button', name='Clay', exact=True)).to_have_attribute('aria-pressed', 'true')
-            expect(scheme.get_by_role('radio', checked=True)).to_have_accessible_name('Auto')
+            expect(scheme.get_by_role('radio', checked=True)).to_have_accessible_name('Follow app')
             check_wallpaper(art, 'clay-light')
             seaside = settings().get_by_role('button', name='Seaside', exact=True)
             p.emulate_media(reduced_motion='no-preference')
@@ -444,7 +444,7 @@ def main():
             check_wallpaper_pair(settings(), 'Seaside', 'seaside-sunrise', 'seaside-moonrise')
             settings().get_by_role('button', name='Aurora', exact=True).click()
             saved()
-            expect(scheme.get_by_role('radio', checked=True)).to_have_accessible_name('Auto')
+            expect(scheme.get_by_role('radio', checked=True)).to_have_accessible_name('Follow app')
             expect(p.locator('.desktop-wallpaper-art')).to_have_class('desktop-wallpaper-art wallpaper-aurora')
             check_wallpaper_pair(settings(), 'Aurora', 'aurora-twilight', 'aurora-night')
             fjord = settings().get_by_role('button', name='Fjord', exact=True)
