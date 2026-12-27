@@ -511,7 +511,7 @@ pub(crate) fn refused_as_stale(error: &anyhow::Error) -> bool {
 
 /// The language replies are written in.
 pub(crate) fn reply_language(s: &State) -> &'static str {
-    match s.config.settings.language {
+    match s.config.settings.resolved_language() {
         Language::SimplifiedChinese => "Simplified Chinese",
         _ => "English",
     }

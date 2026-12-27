@@ -722,7 +722,13 @@ pub(crate) fn logs(ui: Ui) -> impl Widget {
                         let l = &s.system_logs;
                         l.snapshot
                             .as_ref()
-                            .map(|_| (l.reply, l.filter.clone(), s.config.settings.language as u8))
+                            .map(|_| {
+                                (
+                                    l.reply,
+                                    l.filter.clone(),
+                                    s.config.settings.resolved_language() as u8,
+                                )
+                            })
                             .into_iter()
                             .collect::<Vec<_>>()
                     }))

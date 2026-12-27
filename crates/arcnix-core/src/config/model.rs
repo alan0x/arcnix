@@ -219,7 +219,8 @@ impl Theme {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AppSettings {
-    pub language: Language,
+    /// None follows the local operating system, independently of any server.
+    pub language: Option<Language>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub default_ssh_import_prompt_seen: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -269,7 +270,29 @@ pub struct AppSettings {
     )]
     pub ai: crate::automation::ai::AiSettings,
 }
+impl Language {
+    fn from_locale(locale: &str) -> Self {
+        let tag = locale
+            .split(['-', '_', '.', '@'])
+            .next()
+            .unwrap_or_default();
+        if tag.eq_ignore_ascii_case("zh") {
+            Self::SimplifiedChinese
+        } else {
+            Self::English
+        }
+    }
+}
+
 impl AppSettings {
+    pub fn resolved_language(&self) -> Language {
+        // Read the local UI locale once per launch, including when rendering many rows.
+        static SYSTEM: std::sync::LazyLock<Language> = std::sync::LazyLock::new(|| {
+            Language::from_locale(&sys_locale::get_locale().unwrap_or_default())
+        });
+        self.language.unwrap_or_else(|| *SYSTEM)
+    }
+
     pub const RESOURCE_INTERVALS: [u64; 4] = [3, 5, 10, 30];
 }
 fn default_transfer_concurrency() -> u8 {
@@ -281,7 +304,7 @@ fn capture_desktop_shortcuts_default() -> bool {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            language: Language::English,
+            language: Some(Language::English),
             default_ssh_import_prompt_seen: false,
             debug_mode: false,
             theme: Theme::System,
@@ -385,4 +408,43 @@ pub struct CommandOutput {
     pub stdout: String,
     pub stderr: String,
     pub exit_code: i32,
+}
+
+#[cfg(test)]
+mod language_tests {
+    use super::{AppSettings, Language};
+
+    #[test]
+    fn local_ui_language_uses_the_primary_language_tag() {
+        for tag in ["zh", "zh-CN", "zh-Hant-TW", "ZH_cn.UTF-8"] {
+            assert_eq!(Language::from_locale(tag), Language::SimplifiedChinese);
+        }
+        for tag in ["", "en-US", "fr", "zho", "C.UTF-8"] {
+            assert_eq!(Language::from_locale(tag), Language::English);
+        }
+    }
+
+    #[test]
+    fn saved_language_preserves_system_and_manual_choices() {
+        for (choice, stored) in [
+            (None, serde_json::Value::Null),
+            (Some(Language::English), serde_json::json!("English")),
+            (
+                Some(Language::SimplifiedChinese),
+                serde_json::json!("SimplifiedChinese"),
+            ),
+        ] {
+            let settings = AppSettings {
+                language: choice,
+                ..Default::default()
+            };
+            let value = serde_json::to_value(&settings).unwrap();
+            assert_eq!(value["language"], stored);
+            let restored: AppSettings = serde_json::from_value(value).unwrap();
+            assert_eq!(restored.language, choice);
+            if let Some(explicit) = choice {
+                assert_eq!(restored.resolved_language(), explicit);
+            }
+        }
+    }
 }

@@ -254,7 +254,7 @@ fn inventory(ui: Ui) -> impl Widget {
                     Some(Box::new(glory::render::Semantics {
                         placeholder: Some(crate::i18n::translate_for(
                             "Filter processes",
-                            s.config.settings.language,
+                            s.config.settings.resolved_language(),
                         )),
                         ..Default::default()
                     }))

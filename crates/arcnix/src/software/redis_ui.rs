@@ -2353,7 +2353,7 @@ mod tests {
         let host_window = WindowApp::new();
         let renderer = glory::App::new(Memory::new);
         let scope = renderer.scope().clone();
-        crate::i18n::init(&scope, config.settings.language);
+        crate::i18n::init(&scope, config.settings.resolved_language());
         let state = scope.cage(State::new(
             config,
             root.to_string_lossy().into_owned(),

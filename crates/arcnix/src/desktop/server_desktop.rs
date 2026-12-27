@@ -1571,7 +1571,7 @@ fn app_windows(ui: Ui) -> impl Widget {
 
 pub(crate) fn selected_name(s: &State) -> String {
     if let Some(target) = &s.local_desktop {
-        let name = navigation::local_desktop_name(target, s.config.settings.language);
+        let name = navigation::local_desktop_name(target, s.config.settings.resolved_language());
         let mode = i18n::translate(navigation::local_desktop_mode(target));
         return format!("{name} · {mode}");
     }

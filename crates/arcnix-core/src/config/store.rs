@@ -1336,9 +1336,9 @@ mod tests {
             r#"{"groups":[],"servers":[],"trusted_hosts":[],"local_directory":null}"#,
         )
         .unwrap();
-        assert_eq!(config.settings.language, Language::English);
+        assert_eq!(config.settings.language, Some(Language::English));
         assert_eq!(config.settings.theme, Theme::System);
-        config.settings.language = Language::SimplifiedChinese;
+        config.settings.language = Some(Language::SimplifiedChinese);
         config.settings.theme = Theme::Light;
         config.settings.show_hidden_files = false;
         config.settings.resource_interval_seconds = 10;
