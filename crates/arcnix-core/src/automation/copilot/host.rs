@@ -1304,13 +1304,21 @@ impl<H: ToolHost> Host<H> {
     /// as for a call, so a server or permission change saved while it was read is applied before
     /// anything it read can leave.
     pub fn on_read_done(&mut self, done: ReadDone) -> Option<String> {
+        self.on_read_done_with_clock(done, Instant::now)
+    }
+
+    fn on_read_done_with_clock(
+        &mut self,
+        done: ReadDone,
+        now: impl FnOnce() -> Instant,
+    ) -> Option<String> {
         if done.ticket.generation != self.worker.generation() {
             return None;
         }
         let session = done.ticket.session_id.clone();
         self.refresh_session(&session);
         // The clock after the checks: the time they took counts against the read's deadline.
-        self.worker.on_read_done(done, Instant::now())
+        self.worker.on_read_done(done, now())
     }
 
     /// Applies every read result as it arrives, until no read is left. For tests.
@@ -1414,7 +1422,7 @@ pub(crate) mod tests {
 
     use super::super::conversations::OpenRefused;
     use super::super::session::tests::{World, faithful, methods, runtime};
-    use super::super::testing::Gate;
+    use super::super::testing::{Gate, until};
     use super::*;
     use crate::config::model::ServerProfile;
 
@@ -2964,7 +2972,7 @@ pub(crate) mod tests {
             *host.worker().pool().host().executed.lock().unwrap(),
             ["uptime"]
         );
-        let answers = answers(&asked);
+        let answers = results(&asked);
         assert_eq!(answers.len(), 1);
         assert_eq!(answers[0]["data"]["exit_code"], 0);
         assert!(!answers[0].to_string().contains("marker-output"));
@@ -3065,7 +3073,7 @@ pub(crate) mod tests {
             checked,
         };
         assert_eq!(shown(&mut host, &session), unknown(Look::NotYet, false));
-        assert_eq!(answers(&asked)[0]["error"]["kind"], "outcome_unknown");
+        assert_eq!(results(&asked)[0]["error"]["kind"], "outcome_unknown");
         for (now, found) in [
             ("b\n", Found::Result),
             ("a\n", Found::Base),
@@ -3143,11 +3151,7 @@ pub(crate) mod tests {
             *runs.ready.lock().unwrap() = Some(Box::new(move || save(&settings)));
             approve(&mut host, &card);
             // The thread it runs on ends before anything else reads the configuration.
-            let until = Instant::now() + std::time::Duration::from_secs(10);
-            while answers(&asked).is_empty() && Instant::now() < until {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            assert_eq!(answers(&asked)[0]["error"]["kind"], kind.as_str(), "{name}");
+            assert_eq!(results(&asked)[0]["error"]["kind"], kind.as_str(), "{name}");
             assert!(runs.executed.lock().unwrap().is_empty(), "{name}");
             assert_eq!(shown(&mut host, &session), RunShown::NotRun(kind), "{name}");
         }
@@ -3273,7 +3277,7 @@ pub(crate) mod tests {
         shown(&mut host, &session);
         approve(&mut host, &card);
         assert_eq!(executed(&host), ["uptime"]);
-        assert_eq!(answers(&asked).len(), 1);
+        assert_eq!(results(&asked).len(), 1);
     }
 
     /// A proposal on a connected server, then another host key and the first again: withdrawn with
@@ -3386,25 +3390,20 @@ pub(crate) mod tests {
         })
     }
 
+    // Finishing a read or command need not mean the runtime has read its reply yet.
     fn results(asked: &Asked) -> Vec<Value> {
-        for _ in 0..200 {
-            if asked
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|(m, _)| m == "peer/tool/result")
-            {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        asked
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(m, _)| m == "peer/tool/result")
-            .map(|(_, params)| params.clone())
-            .collect()
+        until("the runtime receives a tool result", || {
+            count(asked, "peer/tool/result") > 0
+        });
+        answers(asked)
+    }
+
+    // The runtime records replies asynchronously. A previous call's cancellation can still
+    // be the latest reply when a new call is refused.
+    fn result_for(asked: &Asked, id: &str) -> Value {
+        let find = || answers(asked).into_iter().find(|r| r["call_id"] == id);
+        until(id, || find().is_some());
+        find().unwrap()
     }
 
     /// A conversation with a pending consent card, on a connected server.
@@ -3480,17 +3479,13 @@ pub(crate) mod tests {
     /// tick in between; the clock is read after the checks that precede completion.
     #[test]
     fn a_result_taken_after_its_deadline_is_late_without_a_tick() {
-        use std::time::Duration;
         let (mut host, asked, _root, session, gate) = gated();
-        // 100 ms of its 60 s content deadline are left.
-        let ago = executor::READ_CONTENT - Duration::from_millis(100);
-        host.on_event(received_ago(read_call(&host, &session, 1), ago, 180_000));
-        super::super::reader::tests::until("the read is done", || {
-            host.worker().pool().ready() == 1
-        });
+        host.on_event(read_call(&host, &session, 1));
+        let done = host.worker.next_read().expect("the read finished");
         assert_eq!(gate.entered(), 1);
-        std::thread::sleep(Duration::from_millis(150));
-        host.finish_reads();
+        // Only completion is late. Scheduling the reader gets the full content window.
+        let late = done.ticket.deadline + std::time::Duration::from_secs(1);
+        host.on_read_done_with_clock(done, || late);
         assert_eq!(kinds(&asked), [serde_json::json!("timeout")]);
         assert!(host.view("server-1", &session).cards.is_empty());
     }
@@ -3593,8 +3588,8 @@ pub(crate) mod tests {
             );
             assert!(host.view("server-1", &new).cards.is_empty(), "{change}");
             assert_eq!(
-                kinds(&asked).last(),
-                Some(&serde_json::json!("not_connected"))
+                result_for(&asked, "call-2")["error"]["kind"],
+                "not_connected"
             );
 
             // A new generation that authenticated the old identity serves nothing either.
@@ -3649,7 +3644,6 @@ pub(crate) mod tests {
     /// answers the call without a card and without anything it read.
     #[test]
     fn a_read_finishing_after_a_saved_change_sends_nothing_it_read() {
-        use super::super::reader::tests::until;
         let (mut host, asked, _root) = host_with(Gate::default());
         host.handle(connected(&host, "server-1", 1)).unwrap();
         let Ok(Done::Shown(session)) = host.handle(send(&host, "server-1", None)) else {
@@ -3737,12 +3731,9 @@ pub(crate) mod tests {
                     .map(|(_, params)| params["decision"].clone())
                     .collect::<Vec<_>>()
             };
-            for _ in 0..200 {
-                if !decisions().is_empty() {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
+            until("the runtime receives the decision", || {
+                !decisions().is_empty()
+            });
             let expected = if changed { "deny" } else { "approve" };
             assert_eq!(decisions(), [serde_json::json!(expected)], "{changed}");
             assert!(host.view("server-1", &session).reruns.is_empty());
@@ -3948,24 +3939,7 @@ pub(crate) mod tests {
                 host.finish_reads();
             }
             let cards = host.view("server-1", &session).cards;
-            let sent = |call_id: &str| {
-                results(&asked)
-                    .into_iter()
-                    .find(|params| params["call_id"] == call_id)
-                    .map(|params| params.to_string())
-            };
-            // A result is written without waiting for the runtime to read it: wait for it to
-            // arrive (the Intel Mac runner was slow enough to look too early).
-            let arrived = |call_id: &str| {
-                (0..500)
-                    .find_map(|_| {
-                        sent(call_id).or_else(|| {
-                            std::thread::sleep(std::time::Duration::from_millis(10));
-                            None
-                        })
-                    })
-                    .unwrap_or_else(|| panic!("{call_id} was sent"))
-            };
+            let arrived = |id| result_for(&asked, id).to_string();
             let (processes, disks) = (arrived("call-1"), arrived("call-2"));
             assert!(processes.contains("user-1") && !processes.contains("1000"));
             assert!(processes.contains("systemd") && processes.contains("worker"));
@@ -3980,7 +3954,10 @@ pub(crate) mod tests {
             );
             assert!(disks.contains("path-1") && disks.contains("\"target\":\"/\""));
             // The listing asks; allowed, it is sent as previewed, names included.
-            assert!(sent("call-3").is_none(), "nothing sent before the decision");
+            assert!(
+                !answers(&asked).iter().any(|r| r["call_id"] == "call-3"),
+                "nothing sent before the decision"
+            );
             assert_eq!(cards.len(), 1);
             assert!(cards[0].content.contains("alice-notes.txt"));
             host.handle(Command::Decide {
@@ -3988,12 +3965,7 @@ pub(crate) mod tests {
                 allow: true,
             })
             .unwrap();
-            let listing = (0..200)
-                .find_map(|_| {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                    sent("call-3")
-                })
-                .expect("sent once allowed");
+            let listing = arrived("call-3");
             assert!(listing.contains("alice-notes.txt"), "{listing}");
         }
     }
@@ -4378,22 +4350,6 @@ pub(crate) mod tests {
             host.finish_reads();
             call_id
         };
-        // The mock runtime records results on a separate thread. A previous call's
-        // cancellation may still be the last result when a new call is refused.
-        let result_for = |id: &str| {
-            let until = Instant::now() + std::time::Duration::from_secs(5);
-            loop {
-                if let Some(result) = answers(&asked).into_iter().find(|r| r["call_id"] == id) {
-                    return result;
-                }
-                assert!(
-                    Instant::now() < until,
-                    "missing result for {id}: {:?}",
-                    answers(&asked)
-                );
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-        };
         let cards = |host: &Host<Runs>, session: &str| host.view(COMPUTER, session).runs.clone();
         let executed =
             |host: &Host<Runs>| host.worker().pool().host().executed.lock().unwrap().len();
@@ -4410,7 +4366,7 @@ pub(crate) mod tests {
         // Read-only: the card is gone, and its approval, however late, runs nothing.
         show(&mut host, false);
         assert!(cards(&host, &session).is_empty());
-        result_for(&card.call_id);
+        result_for(&asked, &card.call_id);
         assert_eq!(answers(&asked).len(), 1, "the card was answered");
         approve(&mut host, card);
         let reads = locals::tools(Place::Computer, false).unwrap();
@@ -4420,13 +4376,13 @@ pub(crate) mod tests {
         // The runtime asks for the tool all the same.
         let id = call(&mut host, &session);
         assert!(cards(&host, &session).is_empty());
-        assert_eq!(result_for(&id)["error"]["kind"], "not_permitted");
+        assert_eq!(result_for(&asked, &id)["error"]["kind"], "not_permitted");
         // Straight to what is new there: a conversation started in Read-only mode.
         let other = started(&mut host, COMPUTER);
         assert!(!registered(&asked).contains(&run));
         let id = call(&mut host, &other);
         assert!(cards(&host, &other).is_empty());
-        assert_eq!(result_for(&id)["error"]["kind"], "not_permitted");
+        assert_eq!(result_for(&asked, &id)["error"]["kind"], "not_permitted");
 
         // Read-write again: the old approval is still void, and a new request asks anew.
         show(&mut host, true);

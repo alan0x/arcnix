@@ -3195,13 +3195,7 @@ mod tests {
                 "confirm_required": name == "arcnix.files.list", "timeout_ms": 180_000,
             });
             worker.on_event(&mut world.index, inbound(g, "peer/tool/call", call));
-            for _ in 0..200 {
-                worker.finish_reads(Instant::now());
-                if written(&asked, "peer/tool/result").len() > n {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
+            worker.finish_reads(Instant::now());
         }
         let results = arrived(&asked, "peer/tool/result", 3);
         assert_eq!(results.len(), 3);
@@ -3309,12 +3303,7 @@ mod tests {
 
     /// What was written without waiting for its answer, once `count` requests arrived.
     fn arrived(asked: &Asked, method: &str, count: usize) -> Vec<Value> {
-        for _ in 0..200 {
-            if written(asked, method).len() >= count {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        until(method, || written(asked, method).len() >= count);
         written(asked, method)
     }
 
