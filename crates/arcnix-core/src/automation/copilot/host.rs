@@ -3448,18 +3448,17 @@ pub(crate) mod tests {
             .collect()
     }
 
-    /// Slice 6 review 1, finding 1: a call's time runs from when its frame was decoded. Queued
-    /// 450 ms with a window of 42.25 s, it has 250 ms to read once the margins (12 s) and the
-    /// person's 30 s are kept; by the time it is handled that is gone, and it is refused unread.
-    /// Queued 200 ms, it is read and asked.
+    /// The 72 s window leaves 30 s to read from receipt after reserving 12 s for margins and
+    /// 30 s for consent. Leave the reader thread ample time on the successful path. The executor
+    /// tests the exact cutoff without scheduling a thread.
     #[test]
     fn time_a_call_spent_queued_counts_against_its_read() {
         use std::time::Duration;
         let (mut host, asked, _root, session, gate) = gated();
         let late = received_ago(
             read_call(&host, &session, 1),
-            Duration::from_millis(450),
-            42_250,
+            Duration::from_secs(31),
+            72_000,
         );
         host.on_event(late);
         host.finish_reads();
@@ -3468,8 +3467,8 @@ pub(crate) mod tests {
 
         let on_time = received_ago(
             read_call(&host, &session, 2),
-            Duration::from_millis(200),
-            42_250,
+            Duration::from_secs(10),
+            72_000,
         );
         host.on_event(on_time);
         host.finish_reads();
