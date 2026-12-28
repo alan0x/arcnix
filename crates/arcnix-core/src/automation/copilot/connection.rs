@@ -692,8 +692,11 @@ mod tests {
             let begun = writing.begin("turn/start", json!({ "text": text }));
             let _ = written.send(begun.map(|ticket| ticket.id().to_owned()));
         });
-        // A pipe holds far less than a mebibyte, so the write is stuck by now.
-        thread::sleep(Duration::from_millis(200));
+        // Admission registers the request while holding the writer lock. The sleeping
+        // child cannot drain the pipe, so the oversized write cannot finish on its own.
+        super::super::testing::until("the request is admitted", || {
+            !connection.shared.waiting().pending.is_empty()
+        });
         assert_eq!(writes.try_recv(), Err(mpsc::TryRecvError::Empty));
 
         let started = Instant::now();

@@ -1478,7 +1478,11 @@ mod tests {
         let resume = Mutex::new(resume);
         port.pause_after_hydrate(move || {
             let _ = paused.send(());
-            let _ = resume.lock().unwrap().recv_timeout(Duration::from_secs(10));
+            resume
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the test resumed the paused resend");
         });
         (reached, release)
     }
@@ -1504,10 +1508,15 @@ mod tests {
             let (ledger, port) = (Arc::clone(&ledger), Arc::clone(&port));
             thread::spawn(move || resend(&ledger, &*port, draft, None))
         };
-        if reached.recv_timeout(Duration::from_secs(2)).is_ok()
-            && let Some(during) = during
-        {
-            during(&port, "a");
+        // A rebind before Resend refuses it before hydration. All other schedules
+        // must reach the pause before the test changes the destination or resumes.
+        if before.is_none() {
+            reached
+                .recv_timeout(Duration::from_secs(10))
+                .expect("resend paused after hydration");
+            if let Some(during) = during {
+                during(&port, "a");
+            }
         }
         let _ = release.send(());
         let outcome = sending.join().unwrap();

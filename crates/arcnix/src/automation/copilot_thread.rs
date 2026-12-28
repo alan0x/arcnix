@@ -50,6 +50,9 @@ pub(crate) enum Input {
     /// Moves the clock the loop's periodic work sees forward, for limits measured in minutes.
     #[cfg(test)]
     Advance(Duration),
+    /// Advance periodic work only when the loop next times out waiting for input.
+    #[cfg(test)]
+    AdvanceOnIdle(Duration),
 }
 
 /// What the thread reports.
@@ -264,9 +267,11 @@ fn serve<H: ToolHost + 'static, S: Starter, K: KeyStore>(
     };
     let mut shown = None;
     let mut commands_error = None;
-    // Only tests move it, with `Input::Advance`.
+    // Only tests move the clock for periodic work.
     #[cfg_attr(not(test), allow(unused_mut))]
     let mut skew = Duration::ZERO;
+    #[cfg(test)]
+    let mut advance_on_idle = Duration::ZERO;
     let mut next = None;
     loop {
         if let Some(events) = supervisor.take_events() {
@@ -395,7 +400,14 @@ fn serve<H: ToolHost + 'static, S: Starter, K: KeyStore>(
             Ok(Input::Quit) => return,
             #[cfg(test)]
             Ok(Input::Advance(by)) => skew += by,
-            Err(RecvTimeoutError::Timeout) => {}
+            #[cfg(test)]
+            Ok(Input::AdvanceOnIdle(by)) => advance_on_idle += by,
+            Err(RecvTimeoutError::Timeout) => {
+                #[cfg(test)]
+                {
+                    skew += std::mem::take(&mut advance_on_idle);
+                }
+            }
             Err(RecvTimeoutError::Disconnected) => return,
         }
         // After every input, and at least once a second under continuous traffic.
@@ -1938,9 +1950,12 @@ mod tests {
         until("the read stops", || gate.stopped() == 1);
         gate.set_stubborn(true);
 
-        // 2. Held past its deadline with no input: 12.3 s less 12 s of margins leave 300 ms.
-        sender.send(disks(2, 12_300)).unwrap();
+        // 2. The idle tick expires the read. Advance its 10 s budget only after it starts.
+        sender.send(disks(2, 22_000)).unwrap();
         until("the read starts", || gate.entered() == before + 2);
+        sender
+            .send(Input::AdvanceOnIdle(Duration::from_secs(10)))
+            .unwrap();
         until("the idle tick answers it", || kind("call-2").is_some());
         assert_eq!(kind("call-2"), Some(json!("timeout")));
         until("its connection is cut", || gate.closed().len() == 2);
