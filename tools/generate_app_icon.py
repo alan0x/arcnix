@@ -19,9 +19,11 @@ ASSETS = ROOT / "crates/arcnix/assets"
 
 def main():
     source = (ASSETS / "arcnix.svg").read_text(encoding="utf-8")
+    # README viewers can select a theme that differs from the page background.
+    # Keep both face colors visible on light and dark surfaces.
     for name, palette in {
-        "dark": {"#EC432E": "#FF5A43", "#F86A56": "#FF806E", "#252D3D": "#EEF3F8"},
-        "light": {"#EC432E": "#E53924", "#F86A56": "#F4604C", "#252D3D": "#181D26"},
+        "dark": {"#EC432E": "#FF5A43", "#F86A56": "#FF806E", "#252D3D": "#7D90AD"},
+        "light": {"#EC432E": "#E53924", "#F86A56": "#F4604C", "#252D3D": "#637695"},
     }.items():
         variant = source
         for old, new in palette.items():
