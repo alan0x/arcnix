@@ -22,13 +22,13 @@ def main():
     # README viewers can select a theme that differs from the page background.
     # Keep both face colors visible on light and dark surfaces.
     for name, palette in {
-        "dark": {"#EC432E": "#FF5A43", "#F86A56": "#FF806E", "#252D3D": "#7D90AD"},
-        "light": {"#EC432E": "#E53924", "#F86A56": "#F4604C", "#252D3D": "#637695"},
+        "dark": {"#EC432E": "#FF5A43", "#F86A56": "#FF806E", "#637695": "#7D90AD"},
+        "light": {"#EC432E": "#E53924", "#F86A56": "#F4604C"},
     }.items():
         variant = source
         for old, new in palette.items():
             variant = variant.replace(old, new)
-        (ASSETS / f"arcnix-{name}.svg").write_text(variant, encoding="utf-8")
+        (ASSETS / f"arcnix-{name}.svg").write_text(variant, encoding="utf-8", newline="\n")
     png = cairosvg.svg2png(url=str(ASSETS / "arcnix.svg"), output_width=512, output_height=512)
     (ASSETS / "arcnix.png").write_bytes(png)
     image = Image.open(BytesIO(png)).convert("RGBA")
