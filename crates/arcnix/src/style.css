@@ -866,6 +866,8 @@ input.sapid-text-field:disabled { color: var(--muted); cursor: default; }
 .app-firewall { --tile-tint: #2563eb; --tile-shade: #1e40af; }
 .app-schedule { --tile-tint: #7c3aed; --tile-shade: #5b21b6; }
 .app-octoscode { --tile-tint: #6d5bd0; --tile-shade: #3f3387; }
+/* One word, a little wider than the button's text area. It would break in the middle. */
+.desktop-shortcut.app-octoscode .desktop-app-label { width: max-content; max-width: none; overflow-wrap: normal; }
 .desktop-app-label { font-size: 13px; line-height: 1.35; font-weight: 500; white-space: normal; text-align: center; }
 .desktop-dock-zone {
   --dock-edge-gap: 4px;

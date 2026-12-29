@@ -208,7 +208,7 @@ pub(crate) fn decision(s: &State) -> Decision {
     })
 }
 
-/// Whether the terminal has a button for it: only once it was found.
+/// Whether it is offered outside App Center: only once it was found.
 pub(crate) fn shortcut(s: &State) -> bool {
     offered(s) && decision(s).shortcut
 }
@@ -501,7 +501,7 @@ impl Ui {
                     pending: Some(serial),
                 });
             }
-            Err((_, message)) => s.octoscode.error = message.into(),
+            Err((_, message)) => s.dialog_error = message.into(),
         });
     }
 
@@ -625,7 +625,8 @@ pub(crate) fn apply(
             Err(error) => error,
         };
         view.start = None;
-        view.error = error;
+        // Above the buttons, where it shows however far the dialog is scrolled.
+        *session.dialog_error = error;
         return Ok(false);
     }
     if known.pending != Some(serial) {
@@ -802,7 +803,11 @@ fn body(ui: &Ui) -> impl Widget + use<> {
                     "Folder to start in (empty for the home folder)",
                     &ui,
                     |s| s.octoscode.directory.clone(),
-                    |s, value| s.octoscode.directory = value,
+                    |s, value| {
+                        s.octoscode.directory = value;
+                        // It was about the folder that is no longer shown.
+                        s.dialog_error.clear();
+                    },
                 ),
                 when(state.map(folder_unknown), || {
                     text().class("hint").content(i18n::bind(FOLDER_UNKNOWN))
@@ -1284,6 +1289,92 @@ mod tests {
         });
     }
 
+    /// Its icons are those of the account in front, while it is connected and has Octoscode. What
+    /// the person pinned comes back with each connection, after one search, and no search changes
+    /// it.
+    #[test]
+    fn its_icons_follow_the_account_and_the_connection() {
+        use arcnix_core::desktop::server_apps::{DesktopApp, DesktopPreferences};
+
+        let bench = Bench::showing(|ui| {
+            let launchers = desktop_customization_ui::launchers;
+            row().fill((launchers(ui.clone(), false), launchers(ui, true)))
+        });
+        let state = bench.ui.state;
+        let icons = || {
+            let texts = bench.texts();
+            texts.iter().filter(|text| *text == "Octoscode").count()
+        };
+        // One on the desktop and one in the Dock.
+        let both = if AVAILABLE { 2 } else { 0 };
+        let mut pinned = DesktopPreferences::default();
+        pinned.appearance.dock.extra_pins = vec![DesktopApp::Octoscode];
+        let first = Some("server-1".to_owned());
+        let connect = || {
+            let asked = worker(&bench);
+            state.revise(|s| {
+                s.connected = true;
+                s.workbench.active = server_desktop::Tab::Desktop;
+                s.server_apps.preferences_pending = Some(90);
+                s.server_apps.discover_pending = Some(91);
+            });
+            for (serial, reply) in [
+                (90, Ok(Reply::Preferences(pinned.clone()))),
+                (91, Err("Not read".to_owned())),
+            ] {
+                let ui = &bench.ui;
+                ui.desktop_reply(&Target::Active, &first, serial, reply);
+            }
+            assert_eq!(asked(), usize::from(AVAILABLE), "one search");
+            assert_eq!(icons(), 0, "not known yet");
+            asked
+        };
+        let kept = || {
+            state.with(|s| {
+                assert_eq!(server_apps_ui::current(s).appearance, pinned.appearance);
+                assert_eq!(s.terminal.session_count(), 1);
+            });
+        };
+        let _server = connect();
+        state.revise(|s| s.terminal.add_tab_for_test(1, true));
+        answer(&bench, Ok(installed()));
+        assert_eq!(icons(), both);
+
+        // Removed on the server: the dialog finds out, and the open terminal goes on.
+        bench.ui.open_octoscode(None);
+        assert_eq!(icons(), both, "they stay while it looks");
+        answer(&bench, Ok(missing()));
+        bench.ui.close_dialog();
+        assert_eq!(icons(), 0);
+        kept();
+        // Installed again, by whomever; and a search that failed says nothing about it.
+        for (reply, shown) in [
+            (Ok(installed()), both),
+            (Err("Timed out".to_owned()), 0),
+            (Ok(installed()), both),
+        ] {
+            bench.ui.find_octoscode();
+            answer(&bench, reply);
+            assert_eq!(icons(), shown);
+            kept();
+        }
+
+        // The other account has its own Octoscode, and pinned nothing.
+        switch_away(&bench);
+        assert_eq!(icons(), 0);
+        state.revise(|s| s.octoscode_discovery.answer_for_test(installed()));
+        assert_eq!(icons(), usize::from(AVAILABLE));
+        switch_back(&bench);
+        assert_eq!(icons(), both);
+
+        bench.ui.disconnect();
+        state.with(|s| assert!(!s.connected && s.octoscode_discovery.untouched()));
+        assert_eq!(icons(), 0);
+        let _server = connect();
+        answer(&bench, Ok(installed()));
+        assert_eq!(icons(), both);
+    }
+
     /// With every tab taken, nothing is written on the server and no tab gets the line. One that
     /// was saved already waits.
     #[test]
@@ -1353,8 +1444,9 @@ mod tests {
             bench.press("Open in terminal");
             assert_eq!(asked(), 1);
             folder_answer(&bench, reply);
-            assert!(has(&bench, said) && bench.offers("Open in terminal"));
+            assert!(bench.offers("Open in terminal"));
             state.with(|s| {
+                assert_eq!(s.dialog_error, said);
                 assert!(showing(s) && s.terminal.session_count() == 2);
                 assert_eq!(s.terminal.staged().0, "");
                 assert_eq!(
@@ -1363,6 +1455,15 @@ mod tests {
                 );
             });
         }
+
+        // Without a connection to ask, it says so as well.
+        let worker = state.revise(|s| s.worker.take());
+        bench.press("Open in terminal");
+        state.revise(|s| {
+            assert!(!s.dialog_error.is_empty() && s.octoscode.start.is_none());
+            assert_eq!(s.terminal.session_count(), 2);
+            s.worker = worker;
+        });
 
         // What is shown is what is opened: an edit while the server is asked ends that request.
         bench.press("Open in terminal");
@@ -1929,8 +2030,10 @@ mod tests {
             state.revise(|s| s.octoscode.directory = folder.into());
             bench.press("Open in terminal");
             assert_eq!(front(&first), 1);
-            assert!(has(&bench, NO_FOLDER), "{folder}");
-            state.with(|s| assert!(showing(s) && s.terminal.session_count() == 1));
+            state.with(|s| {
+                assert_eq!(s.dialog_error, NO_FOLDER, "{folder}");
+                assert!(showing(s) && s.terminal.session_count() == 1);
+            });
         }
         let project = "/home/denied/arcnix 商城 it's";
         let quoted = arcnix_core::automation::remote_tasks::quote(project);

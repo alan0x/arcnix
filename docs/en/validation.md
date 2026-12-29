@@ -2,14 +2,18 @@
 
 ## Octoscode on the desktop, M2 (2026-12-29)
 
-In progress. Checked with automated tests on macOS ARM64, and against the disposable Ubuntu 24.04 ARM64 virtual machine:
+Checked with automated tests on macOS ARM64, and against the disposable Ubuntu 24.04 ARM64 virtual machine:
 
 - **The tab for a command.** With the server's own tmux, a tab for a folder that is gone went to the home folder; it ends now, as it does without tmux (`a_command_tab_starts_only_in_its_folder`). A command whose tab fails is typed nowhere, also not when the tab is reconnected.
 - **Folders.** On the server, a folder that is missing, one the account may not enter and a file each leave the dialog open and open no tab; one with spaces, Chinese and a quote in its name arrives as it is (`the_dialog_works_with_a_real_server`). An answer that comes after the dialog was closed, the folder was edited or another account came to the front opens nothing.
 - **Files.** The menu entry shows for a folder and for the folder that is open, and not for a file, a link, several items or a name a terminal can't take. The dialog keeps the folder that was selected.
 - **Application list.** Listed and found by search only when both programs were found, never on this computer's own desktop. Opening it shows the review and creates no window.
 - **Icon and Dock.** On the desktop by default, in the Dock only after pinning; hiding, unpinning and restoring the defaults work, and the old choice to show no applications covers it. When the program goes away and comes back, and when other icons are moved meanwhile, the pin, the place and the hidden icon stay. A search saves nothing.
-- **Settings of other versions.** Settings with Octoscode in every list were read with a name the parser can't know, as an earlier version does: only that name is missing. An earlier release itself was not run on them.
+- **Settings of other versions.** Settings with Octoscode in every list were read with a name the parser can't know, as an earlier version does: only that name is missing. Arcnix 0.7.4's own code read them in the same way, and it refuses settings with this ID among the window positions, where it is never written.
+- **Accounts and connections.** Icons are those of the account in front. A pin comes back with each connection, after one search. A program that was removed is noticed when the dialog opens or the person looks again; then the icons go, and open terminals stay. After it is installed again and searched for, everything is as it was.
+- **Pages.** The desktop, the Dock, the application list, the Dock icon's menu and the dialog were rendered from the application's own widgets and styles in headless Chromium, in English or Chinese, some of them at 480 px. This showed a label that broke in the middle of the word and a folder error that could scroll out of view; both are fixed.
+
+Not checked: the native window. Focus, keyboard use, drag and drop in the Dock, double-clicking an icon, live changes and window resizing still need a walkthrough there, in both languages. Windows and Linux desktops, macOS servers and x86-64 servers were not used.
 
 ## Octoscode in App Center, M1 (2026-12-29)
 
