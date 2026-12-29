@@ -95,6 +95,11 @@ in the background. Clicking the icon shows the release notes and progress.
 Once ready, choose **Restart and install** to confirm, or **Later** to defer.
 Automatic download and unattended installation have separate preferences.
 
+在 Windows x64 上，可在**设置 → 软件更新 → 更新下载并发数**中选择 1–20 路并发，
+默认 5 路，从下次手动或自动下载起生效。选择 1 时使用单连接下载。
+服务器忽略或拒绝分段请求时，Arcnix 会自动改用单连接下载完整更新包。
+安装前仍会核对整个文件的大小和 SHA-256 摘要。
+
 Verified files are staged beside the configuration under `updates`. A trusted
 copy of the current program validates the plan and acknowledges readiness before
 the current process exits. Installation requires no SSH connection, no pending transfers or tasks, and no unsaved editor work.

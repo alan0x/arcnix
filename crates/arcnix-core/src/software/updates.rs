@@ -6,11 +6,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
+use futures_util::{StreamExt, stream};
 use reqwest::Url;
 use reqwest::blocking::Client;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+mod ranges;
 
 const API: &str = "https://api.github.com/repos/arcnix-org/arcnix/releases/latest";
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
@@ -524,15 +527,20 @@ async fn fetch(
     source: &Source,
     asset: &Asset,
     path: &Path,
+    concurrency: u8,
     check: &impl Fn() -> Result<()>,
     progress: &mut impl FnMut(u64, u64),
 ) -> Result<fs::File> {
     let url = Url::parse(&asset.url)?;
     ensure!(source.allowed(&url), "Update URL is not trusted");
-    let mut response = cancellable(source.download_client()?.get(url).send(), check)
-        .await??
-        .error_for_status()?;
-    if let Some(size) = response.content_length() {
+    ensure!(
+        (1..=MAX_ASSET).contains(&asset.size),
+        "Invalid update asset size"
+    );
+    let client = source.download_client()?;
+    let parts = cancellable(ranges::open(&client, url, asset.size, concurrency), check).await??;
+    let parallel = parts.len() > 1;
+    if !parallel && let Some(size) = parts[0].1.content_length() {
         ensure!(
             size == asset.size,
             "Download length differs from release metadata"
@@ -546,22 +554,43 @@ async fn fetch(
     let mut hash = Sha256::new();
     let mut done = 0u64;
     progress(0, asset.size);
-    loop {
-        let Some(chunk) = cancellable(response.chunk(), check).await?? else {
-            break;
-        };
-        done += chunk.len() as u64;
-        ensure!(
-            done <= asset.size && done <= MAX_ASSET,
-            "Download exceeds expected size"
-        );
+    // Poll all bodies concurrently, but give the file and progress callback a
+    // single owner. Dropping the streams on cancellation stops every request.
+    let mut chunks = stream::select_all(parts.into_iter().map(|part| {
+        Box::pin(stream::try_unfold(
+            part,
+            |(mut range, mut response)| async move {
+                let Some(chunk) = response.chunk().await? else {
+                    ensure!(range.is_empty(), "Update download was incomplete");
+                    return Ok::<_, anyhow::Error>(None);
+                };
+                let offset = range.start;
+                range.start += chunk.len() as u64;
+                ensure!(range.start <= range.end, "Download exceeds expected size");
+                Ok(Some(((offset, chunk), (range, response))))
+            },
+        ))
+    }));
+    while let Some(chunk) = cancellable(chunks.next(), check).await? {
+        let (offset, chunk) = chunk?;
+        if parallel {
+            output.seek(SeekFrom::Start(offset))?;
+        } else {
+            hash.update(&chunk);
+        }
         output.write_all(&chunk)?;
-        hash.update(&chunk);
+        done += chunk.len() as u64;
         progress(done, asset.size);
     }
     ensure!(done == asset.size, "Update download was incomplete");
+    let digest = if parallel {
+        output.rewind()?;
+        copy_hashed(&mut output, std::io::sink(), asset.size, check)?
+    } else {
+        format!("{:x}", hash.finalize())
+    };
     ensure!(
-        format!("{:x}", hash.finalize()) == asset.digest,
+        digest == asset.digest,
         "Update checksum mismatch; file will not be installed"
     );
     output.sync_all()?;
@@ -578,13 +607,14 @@ pub(crate) fn download(
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
-        .block_on(fetch(source, asset, path, &check, &mut progress))
+        .block_on(fetch(source, asset, path, 1, &check, &mut progress))
 }
 
 pub fn prepare(
     source: &Source,
     release: &Release,
     root: &Path,
+    concurrency: u8,
     check: impl Fn() -> Result<()>,
     mut progress: impl FnMut(u64, u64),
 ) -> Result<Prepared> {
@@ -615,10 +645,19 @@ pub fn prepare(
     let temporary_receipt = root.join(format!("ready-{}.tmp", crate::config::model::new_id()));
     let result = runtime.block_on(async {
         let executable_digest = if release.package == Package::WindowsSetup {
-            fetch(source, asset, &candidate, &check, &mut progress).await?;
+            fetch(
+                source,
+                asset,
+                &candidate,
+                concurrency,
+                &check,
+                &mut progress,
+            )
+            .await?;
             asset.digest.clone()
         } else {
-            let mut output = fetch(source, asset, &archive, &check, &mut progress).await?;
+            let mut output =
+                fetch(source, asset, &archive, concurrency, &check, &mut progress).await?;
             output.rewind()?;
             check()?;
             let mut executable = OpenOptions::new()
@@ -653,7 +692,122 @@ pub fn prepare(
 }
 #[cfg(test)]
 mod tests {
+    use std::io::{BufRead, BufReader};
+    use std::net::{TcpListener, TcpStream};
+
     use super::*;
+
+    fn next_request(listener: &TcpListener) -> Result<(TcpStream, Option<String>)> {
+        let (socket, _) = listener.accept()?;
+        let mut range = None;
+        for header in BufReader::new(&socket).lines() {
+            let header = header?;
+            if header.is_empty() {
+                break;
+            }
+            if let Some(value) = header.to_ascii_lowercase().strip_prefix("range: ") {
+                range = Some(value.to_owned());
+            }
+        }
+        Ok((socket, range))
+    }
+
+    fn setup_fixture(listener: &TcpListener, bytes: &[u8]) -> Result<(Source, Release)> {
+        let base = format!("http://{}", listener.local_addr()?);
+        Ok((
+            Source::loopback(&base)?,
+            Release {
+                package: Package::WindowsSetup,
+                version: "9.9.9".into(),
+                notes: String::new(),
+                page: format!("{base}/release"),
+                asset: Some(Asset {
+                    url: format!("{base}/setup.exe"),
+                    size: bytes.len() as u64,
+                    digest: format!("{:x}", Sha256::digest(bytes)),
+                }),
+                reason: String::new(),
+            },
+        ))
+    }
+
+    #[test]
+    fn downloads_concurrent_ranges_in_file_order_and_reports_total_progress() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let bytes = b"0123456789abcdefghijklm";
+        let (source, release) = setup_fixture(&listener, bytes)?;
+        let server = std::thread::spawn(move || -> Result<()> {
+            let mut pending = Vec::new();
+            // Withhold every body until all five requests are in flight.
+            for _ in 0..5 {
+                let (mut socket, range) = next_request(&listener)?;
+                let range = range.context("expected Range")?;
+                let (start, end) = range
+                    .strip_prefix("bytes=")
+                    .unwrap()
+                    .split_once('-')
+                    .unwrap();
+                let (start, end) = (start.parse::<usize>()?, end.parse::<usize>()?);
+                write!(
+                    socket,
+                    "HTTP/1.1 206 Partial Content\r\nConnection: close\r\nContent-Range: bytes {start}-{end}/23\r\nContent-Length: {}\r\n\r\n",
+                    end + 1 - start
+                )?;
+                pending.push((start, end, socket));
+            }
+            pending.sort_by_key(|part| part.0);
+            for (start, end, mut socket) in pending.into_iter().rev() {
+                socket.write_all(&bytes[start..=end])?;
+            }
+            Ok(())
+        });
+        let root = tempfile::tempdir()?;
+        let mut progress = Vec::new();
+        let prepared = prepare(
+            &source,
+            &release,
+            root.path(),
+            5,
+            || Ok(()),
+            |done, total| {
+                assert_eq!(total, 23);
+                progress.push(done);
+            },
+        )?;
+        server.join().unwrap()?;
+        assert_eq!(fs::read(prepared.executable)?, bytes);
+        assert_eq!(progress.first(), Some(&0));
+        assert_eq!(progress.last(), Some(&23));
+        assert!(progress.windows(2).all(|pair| pair[0] < pair[1]));
+        Ok(())
+    }
+
+    #[test]
+    fn discards_mismatched_ranges_before_retrying_the_whole_package() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let (source, release) = setup_fixture(&listener, b"abcd")?;
+        let server = std::thread::spawn(move || -> Result<()> {
+            for expected in ["bytes=0-1", "bytes=2-3"] {
+                let (mut socket, range) = next_request(&listener)?;
+                assert_eq!(range.as_deref(), Some(expected));
+                // A broken cache serves the first range again for the second GET.
+                write!(
+                    socket,
+                    "HTTP/1.1 206 Partial Content\r\nConnection: close\r\nContent-Range: bytes 0-1/4\r\nContent-Length: 2\r\n\r\nab"
+                )?;
+            }
+            let (mut socket, range) = next_request(&listener)?;
+            assert_eq!(range, None);
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabcd")?;
+            Ok(())
+        });
+        let root = tempfile::tempdir()?;
+        let prepared = prepare(&source, &release, root.path(), 2, || Ok(()), |_, _| {})?;
+        server.join().unwrap()?;
+        assert_eq!(fs::read(prepared.executable)?, b"abcd");
+        Ok(())
+    }
+
     fn response(tag: &str) -> Vec<u8> {
         serde_json::to_vec(&serde_json::json!({"tag_name":tag,"html_url":format!("{REPOSITORY}/releases/tag/{tag}"),"assets":[]})).unwrap()
     }
@@ -897,9 +1051,9 @@ mod tests {
         let zip = portable("arcnix-v9.9.9-windows-amd64/arcnix.exe", &bytes);
         let outer_digest = format!("{:x}", Sha256::digest(&zip));
         let (source, release) = download_fixture(zip, outer_digest);
-        let prepared = prepare(&source, &release, &root, || Ok(()), |_, _| {})?;
+        let prepared = prepare(&source, &release, &root, 5, || Ok(()), |_, _| {})?;
         assert_eq!(digest(&prepared.executable)?, expected);
-        let cached = prepare(&source, &release, &root, || Ok(()), |_, _| {})?;
+        let cached = prepare(&source, &release, &root, 5, || Ok(()), |_, _| {})?;
         assert_eq!(cached.executable, prepared.executable);
         fs::write(&cached.executable, b"changed")?;
         assert!(
@@ -915,11 +1069,11 @@ mod tests {
         let wrong_zip = portable("outside/arcnix.exe", &bytes);
         let hash = format!("{:x}", Sha256::digest(&wrong_zip));
         let (source, release) = download_fixture(wrong_zip, hash);
-        assert!(prepare(&source, &release, &bad, || Ok(()), |_, _| {}).is_err());
+        assert!(prepare(&source, &release, &bad, 5, || Ok(()), |_, _| {}).is_err());
         assert_eq!(fs::read_dir(&bad)?.count(), 0);
         let (source, release) = download_fixture(payload(), "00".repeat(32));
         assert!(
-            prepare(&source, &release, &bad, || Ok(()), |_, _| {})
+            prepare(&source, &release, &bad, 5, || Ok(()), |_, _| {})
                 .unwrap_err()
                 .to_string()
                 .contains("checksum")
