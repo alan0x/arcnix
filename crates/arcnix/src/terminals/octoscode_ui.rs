@@ -50,6 +50,7 @@ pub(crate) const UNFINISHED: &str = "An installation is still running for this a
 const RECORDS: &str = "The folder ~/.arcnix/user-apps/octoscode on this server holds something this version of Arcnix does not recognize, or is not a plain folder of this account. Arcnix leaves it as it is, and offers no installation until you have looked at it and moved it away.";
 const PLAN_CHANGED: &str =
     "What this account has changed since the script was shown. Review the installation again.";
+const LOCATING: &str = "Asking the server which folder the terminal is in…";
 const CHECKING_FOLDER: &str = "Checking the folder on this server…";
 const NO_FOLDER: &str = "This account cannot open that folder: it is not there, or access is denied. Nothing was started. Choose another folder.";
 const BAD_FOLDER: &str =
@@ -145,6 +146,9 @@ pub(crate) struct View {
     /// The folder to start in, exactly as it is shown: it is checked, compared and opened as it
     /// is. Only an empty one means the home folder.
     directory: String,
+    /// The request that asks the terminal it was opened from for its folder. The answer is taken
+    /// once, and only while nothing was typed.
+    locating: Option<u64>,
     /// It was asked for where a folder is expected, and that one is not known.
     unknown: bool,
     /// What is to be opened, until its folder is known to be there.
@@ -276,6 +280,7 @@ fn edit_directory(s: &mut State, directory: String) {
     if s.octoscode.directory != directory {
         s.octoscode.directory = directory;
         s.octoscode.start = None;
+        s.octoscode.locating = None;
     }
 }
 
@@ -285,7 +290,7 @@ fn opens(s: &State) -> bool {
 }
 
 fn ready(s: &State) -> bool {
-    idle(s) && opens(s)
+    idle(s) && opens(s) && s.octoscode.locating.is_none()
 }
 
 /// Whether the dialog, opened for something else, offers the installation too.
@@ -381,16 +386,24 @@ impl Ui {
     /// Opens the dialog that starts it. The folder is the one it was asked for in: what happens
     /// elsewhere meanwhile does not change it.
     pub(crate) fn open_octoscode(&self, folder: impl Into<Folder>) {
-        let (directory, unknown) = match folder.into() {
-            Folder::Home => (String::new(), false),
-            Folder::Unknown => (String::new(), true),
-            Folder::At(directory) => (directory, false),
-        };
-        self.show_octoscode(View {
-            directory,
-            unknown,
-            ..View::default()
-        });
+        let mut view = View::default();
+        let mut terminal = None;
+        match folder.into() {
+            Folder::Home => {}
+            Folder::Unknown => view.unknown = true,
+            Folder::Terminal(session) => terminal = Some(session),
+            Folder::At(directory) => view.directory = directory,
+        }
+        if self.show_octoscode(view)
+            && let Some(terminal) = terminal
+        {
+            let action = AppAction::TerminalLocation(terminal);
+            let result = self.submit_worker(Action::ServerApps(action));
+            self.state.revise(|s| {
+                s.octoscode.unknown = result.is_err();
+                s.octoscode.locating = result.ok();
+            });
+        }
     }
 
     /// Opens the same dialog to read the script that installs what is missing.
@@ -401,7 +414,7 @@ impl Ui {
         });
     }
 
-    fn show_octoscode(&self, view: View) {
+    fn show_octoscode(&self, view: View) -> bool {
         let opened = self.state.revise(|s| {
             if !on_server(s) || s.dialog.is_some() {
                 return false;
@@ -414,6 +427,7 @@ impl Ui {
             // What is shown was true a while ago. Nothing starts before this answer.
             self.find_octoscode();
         }
+        opened
     }
 
     /// One search at a time: whoever asks meanwhile gets the same answer. A version check is no
@@ -616,6 +630,17 @@ pub(crate) fn apply(
         }
         return Ok(false);
     }
+    if view.locating == Some(serial) {
+        view.locating = None;
+        match result {
+            Ok(Reply::TerminalLocation(Some(folder))) if terminal::directory_supported(&folder) => {
+                view.directory = folder;
+            }
+            // Why does not matter here: the person is told that it is not known.
+            _ => view.unknown = true,
+        }
+        return Ok(false);
+    }
     if let Some(start) = &mut view.start
         && start.pending == Some(serial)
     {
@@ -643,7 +668,8 @@ pub(crate) fn apply(
                 Reply::Octoscode(_)
                 | Reply::OctoscodeInstaller(_)
                 | Reply::OctoscodeUnsupported
-                | Reply::TerminalDirectory(_),
+                | Reply::TerminalDirectory(_)
+                | Reply::TerminalLocation(_),
             ) => Ok(false),
             other => Err(Box::new(other)),
         };
@@ -705,8 +731,12 @@ fn review(known: &Discovery, view: &mut View) {
     match &view.plan {
         None => view.plan = now,
         Some(plan) if Some(plan) != now.as_ref() => {
+            // The folder it was opened for is still the one that is meant.
             *view = View {
                 error: PLAN_CHANGED.into(),
+                directory: std::mem::take(&mut view.directory),
+                locating: view.locating,
+                unknown: view.unknown,
                 ..View::default()
             };
         }
@@ -815,6 +845,9 @@ fn body(ui: &Ui) -> impl Widget + use<> {
                 ),
                 when(state.map(folder_unknown), || {
                     text().class("hint").content(i18n::bind(FOLDER_UNKNOWN))
+                }),
+                when(state.map(|s| s.octoscode.locating.is_some()), || {
+                    text().class("subtle").content(i18n::bind(LOCATING))
                 }),
                 when(state.map(checking_folder), || {
                     text().class("subtle").content(i18n::bind(CHECKING_FOLDER))
@@ -935,6 +968,7 @@ mod tests {
                             | AppAction::OctoscodeVersions(_)
                             | AppAction::OctoscodeInstaller(_)
                             | AppAction::TerminalDirectory(_)
+                            | AppAction::TerminalLocation(_)
                     )
                 )
             };
@@ -1187,6 +1221,20 @@ mod tests {
         assert!(bench.offers("Put in terminal"), "still the same script");
         answer(&bench, Ok(installed()));
         assert!(!bench.offers("Put in terminal") && has(&bench, PLAN_CHANGED));
+        bench.ui.close_dialog();
+
+        // What it was opened for is not forgotten over that.
+        bench.ui.open_octoscode(Some("/srv/shop".into()));
+        let without_octos = Found {
+            octos: None,
+            ..installed()
+        };
+        answer(&bench, Ok(without_octos));
+        bench.press("Review installation");
+        answer(&bench, Ok(installed()));
+        assert!(has(&bench, PLAN_CHANGED) && bench.offers("Open in terminal"));
+        let state = bench.ui.state;
+        state.with(|s| assert_eq!(directory(s), Ok(Some("/srv/shop"))));
     }
 
     fn missing() -> Found {
@@ -1653,6 +1701,138 @@ mod tests {
         state.with(|s| assert_eq!(s.terminal.staged().1, Some("/srv/shop")));
     }
 
+    /// Opens the dialog from the terminal `aa-1`, and gives the serial of what the server was
+    /// asked.
+    fn from_terminal(bench: &Bench) -> u64 {
+        bench.ui.open_octoscode(Folder::Terminal("aa-1".into()));
+        answer(bench, Ok(installed()));
+        bench.ui.state.with(|s| s.octoscode.locating.unwrap())
+    }
+
+    fn located(bench: &Bench, serial: u64, result: Result<Option<&str>, &str>) {
+        let result = result.map(|folder| folder.map(str::to_owned));
+        let result = result.map(Reply::TerminalLocation).map_err(str::to_owned);
+        let server = Some("server-1".to_owned());
+        let ui = &bench.ui;
+        ui.session_server_app_reply(&Target::Active, &server, serial, result);
+    }
+
+    /// From a terminal it starts where the shell is at that moment. Nothing opens before that is
+    /// known, and what comes later changes nothing that is shown.
+    #[test]
+    fn it_starts_where_the_shell_is_when_it_is_asked_for() {
+        let bench = Bench::new();
+        bench.mount(col().fill((body(&bench.ui), row().fill(buttons(&bench.ui)))));
+        let (requests, kept) = crate::worker::request_channel();
+        let state = bench.ui.state;
+        state.revise(|s| s.worker = Some((1, requests)));
+        let serial = from_terminal(&bench);
+        let asked: Vec<_> = kept
+            .try_iter()
+            .filter_map(|(request, _)| match request.action {
+                Action::ServerApps(AppAction::TerminalLocation(terminal)) => Some(terminal),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(asked, ["aa-1"]);
+        assert!(has(&bench, LOCATING) && !bench.offers("Open in terminal"));
+        assert!(!has(&bench, FOLDER_UNKNOWN));
+        bench.ui.start_octoscode();
+        state.with(|s| assert!(showing(s) && s.terminal.session_count() == 0));
+
+        located(&bench, serial, Ok(Some("/srv/new ")));
+        assert!(!has(&bench, LOCATING) && !has(&bench, FOLDER_UNKNOWN));
+        // The shell goes on, and the same answer comes again.
+        for late in [Ok(Some("/srv/later")), Ok(None), Err("Timed out")] {
+            located(&bench, serial, late);
+            located(&bench, serial + 1000, late);
+            state.with(|s| assert_eq!(s.octoscode.directory, "/srv/new "));
+        }
+        bench.press("Open in terminal");
+        folder_answer(&bench, Ok(Reply::TerminalDirectory(true)));
+        state.with(|s| assert_eq!(s.terminal.staged().1, Some("/srv/new ")));
+    }
+
+    /// When the terminal's folder can't be told, that is said, and the person can name one.
+    #[test]
+    fn a_terminal_that_does_not_say_its_folder_is_unknown() {
+        let answers = [
+            Ok(None),
+            Err("Timed out"),
+            Ok(Some("srv/new")),
+            Ok(Some("/srv/new\n")),
+        ];
+        for result in answers {
+            let bench = Bench::new();
+            bench.mount(col().fill((body(&bench.ui), row().fill(buttons(&bench.ui)))));
+            let _worker = worker(&bench);
+            let state = bench.ui.state;
+            let serial = from_terminal(&bench);
+            located(&bench, serial, result);
+            assert!(has(&bench, FOLDER_UNKNOWN) && bench.offers("Open in terminal"));
+            state.with(|s| assert!(s.octoscode.directory.is_empty() && s.dialog_error.is_empty()));
+            assert!(bench.enters("/srv/shop"));
+            assert!(!has(&bench, FOLDER_UNKNOWN));
+        }
+        // It could not even be asked.
+        let bench = Bench::new();
+        bench.mount(col().fill((body(&bench.ui), row().fill(buttons(&bench.ui)))));
+        bench.ui.open_octoscode(Folder::Terminal("aa-1".into()));
+        answer(&bench, Ok(installed()));
+        assert!(has(&bench, FOLDER_UNKNOWN) && bench.offers("Open in terminal"));
+    }
+
+    /// What was typed meanwhile stays, and so does the dialog of another account, or a later one.
+    #[test]
+    fn a_terminals_folder_is_for_the_dialog_that_asked() {
+        let bench = Bench::new();
+        bench.mount(col().fill((body(&bench.ui), row().fill(buttons(&bench.ui)))));
+        let _worker = worker(&bench);
+        let state = bench.ui.state;
+        let shown = || state.with(|s| s.octoscode.directory.clone());
+        for typed in [&["/srv/shop"][..], &["/srv/shop", ""]] {
+            let serial = from_terminal(&bench);
+            for text in typed {
+                assert!(bench.enters(text));
+            }
+            assert!(!has(&bench, LOCATING) && bench.offers("Open in terminal"));
+            located(&bench, serial, Ok(Some("/srv/new")));
+            assert_eq!(shown(), *typed.last().unwrap());
+            bench.ui.close_dialog();
+        }
+
+        // Closed, and opened again from somewhere else.
+        let serial = from_terminal(&bench);
+        bench.ui.close_dialog();
+        located(&bench, serial, Ok(Some("/srv/new")));
+        state.with(|s| assert!(!showing(s) && s.terminal.session_count() == 0));
+        let serial = from_terminal(&bench);
+        bench.ui.close_dialog();
+        bench.ui.open_octoscode(Some("/srv/files".into()));
+        located(&bench, serial, Ok(Some("/srv/new")));
+        assert_eq!(shown(), "/srv/files");
+        bench.ui.close_dialog();
+
+        // The other account is in front, with a dialog of its own.
+        let serial = from_terminal(&bench);
+        switch_away(&bench);
+        bench.ui.open_octoscode(Some("/srv/theirs".into()));
+        let first = Some("server-1".to_owned());
+        let reply = Ok(Reply::TerminalLocation(Some("/srv/new".into())));
+        let ui = &bench.ui;
+        ui.session_server_app_reply(&Target::Parked, &first, serial, reply);
+        assert_eq!(shown(), "/srv/theirs");
+        switch_back(&bench);
+        assert_eq!(shown(), "/srv/new");
+        bench.ui.close_dialog();
+
+        // The connection it was asked on ended.
+        let serial = from_terminal(&bench);
+        state.revise(|s| s.session_mut().reset_connection_apps());
+        located(&bench, serial, Ok(Some("/srv/new")));
+        assert_eq!(shown(), "");
+    }
+
     /// Every entry opens the same dialog, with the folder that was meant there, and only where
     /// Octoscode is offered at all.
     #[test]
@@ -1876,6 +2056,7 @@ mod tests {
             NO_GLIBC,
             PLAN_CHANGED,
             SAVED,
+            LOCATING,
             CHECKING_FOLDER,
             NO_FOLDER,
             FOLDER_UNKNOWN,

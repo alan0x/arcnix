@@ -38,6 +38,9 @@ pub(crate) enum Folder {
     /// The one in front is meant, and which one that is is not known. The person is told, and may
     /// name one; otherwise it is the home folder.
     Unknown,
+    /// The one the shell of this persistent terminal is in now. The server is asked once, when the
+    /// application is opened; without an answer it is not known.
+    Terminal(String),
     At(String),
 }
 

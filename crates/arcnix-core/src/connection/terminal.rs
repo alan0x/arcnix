@@ -92,6 +92,43 @@ pub fn directory_opens(
     Ok(remote.exec_without_input(&command)?.exit_code == 0)
 }
 
+/// Where the shell in a persistent terminal is right now, or `None` when that can't be said for
+/// sure. Runs nothing in the terminal, and changes nothing.
+///
+/// It is the folder of the process in front there, and only if that is a shell: `ssh`, `docker`,
+/// `su` or another tmux show a prompt that is somewhere else. Linux says it in `/proc`, for this
+/// account's own processes. The name has to lead back to the same folder: that of one that was
+/// removed does not, nor one of a container's.
+pub fn current_directory(
+    remote: &crate::connection::remote::RemoteSession,
+    session: &str,
+) -> Result<Option<String>> {
+    // tmux says nothing, and calls that a success, when there is no such session.
+    const SCRIPT: &str = r##"exec 2>/dev/null
+shown=$(tmux -L arcnix display-message -p -t "=$1:" "#{session_name} #{pane_pid}") || exit 1
+case $shown in "$1 "[0-9]*) ;; *) exit 1 ;; esac
+stat=$(cat "/proc/${shown#* }/stat") || exit 1
+set -- ${stat##*) }
+front=/proc/$6
+case $(cat "$front/comm") in
+sh | ash | bash | dash | fish | ksh | ksh93 | mksh | zsh | csh | tcsh) ;;
+*) exit 1 ;;
+esac
+folder=$(readlink "$front/cwd") || exit 1
+[ "$folder" -ef "$front/cwd" ] && printf %s "$folder""##;
+    validate_session(session)?;
+    let quote = crate::automation::remote_tasks::quote;
+    let command = format!("sh -c {} arcnix terminal-{session}", quote(SCRIPT));
+    let said = remote.exec_without_input(&command)?;
+    // A name that is no UTF-8 was replaced by another one on the way.
+    let folder = Some(said.stdout).filter(|folder| {
+        said.exit_code == 0
+            && validate_directory(folder).is_ok()
+            && !folder.contains(char::REPLACEMENT_CHARACTER)
+    });
+    Ok(folder)
+}
+
 fn directory_command(directory: &str) -> Result<String> {
     validate_directory(directory)?;
     Ok(format!(

@@ -58,6 +58,8 @@ pub enum Action {
     OctoscodeVersions(Box<arcnix_core::software::octoscode::Found>),
     /// Whether the account can work in this folder.
     TerminalDirectory(String),
+    /// Where the shell in this persistent terminal is now.
+    TerminalLocation(String),
     ReadPreferences,
     #[cfg(windows)]
     ReadCookies(String),
@@ -189,6 +191,8 @@ pub enum Reply {
     /// The line that runs the installation script.
     OctoscodeInstaller(String),
     TerminalDirectory(bool),
+    /// `None` when it can't be said for sure.
+    TerminalLocation(Option<String>),
     ProcessDetails(Box<arcnix_core::observability::process_actions::Details>),
     ProcessSignal(arcnix_core::observability::process_actions::Outcome),
     SoftwarePackages(Vec<arcnix_core::software::packages::Package>),
@@ -349,6 +353,9 @@ pub fn handle(
         )),
         Action::TerminalDirectory(directory) => Reply::TerminalDirectory(
             arcnix_core::connection::terminal::directory_opens(session, &directory)?,
+        ),
+        Action::TerminalLocation(terminal) => Reply::TerminalLocation(
+            arcnix_core::connection::terminal::current_directory(session, &terminal)?,
         ),
         Action::SystemUpdate => {
             Reply::SystemUpdate(arcnix_core::software::system_update::read(session)?)

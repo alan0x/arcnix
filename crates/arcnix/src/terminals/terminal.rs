@@ -78,7 +78,11 @@ pub struct SessionState {
     input_ack: u64,
     input_port: Option<terminal_worker::InputPort>,
     copied: bool,
+    /// Where the tab was opened, to open it there again. Its shell may be elsewhere by now: what
+    /// needs to know asks [`current_folder`].
     directory: Option<String>,
+    /// The shell runs in the server's tmux, as the session `persistent_id`.
+    in_tmux: bool,
     /// The explicit shell this tab runs; `None` uses the target's default shell.
     shell: Option<String>,
     /// The saved shell couldn't start, so the default shell runs instead.
@@ -159,10 +163,6 @@ impl TerminalState {
     /// The ids of this server's terminal tabs, for the copilot to address one.
     pub(crate) fn tab_ids(&self) -> Vec<u64> {
         self.ids()
-    }
-    /// The folder the shown tab is in, as far as its shell reported it.
-    pub(crate) fn current_directory(&self) -> Option<String> {
-        self.active.directory.clone()
     }
     /// What waits to be typed into the shown tab, its folder, and whether Enter would follow.
     #[cfg(test)]
@@ -459,7 +459,8 @@ impl TerminalState {
         previous
     }
 
-    fn launch(&self, tmux: bool, columns: u32, rows: u32) -> Action {
+    fn launch(&mut self, tmux: bool, columns: u32, rows: u32) -> Action {
+        self.in_tmux = tmux;
         let id = self.id;
         let directory = self.directory.clone();
         let shell = self.shell.clone();
@@ -727,7 +728,7 @@ impl Ui {
         self.terminal_launch(columns, rows);
     }
     fn terminal_launch(&self, columns: u32, rows: u32) {
-        let (id, action) = self.state.with(|s| {
+        let (id, action) = self.state.revise(|s| {
             let tmux = s.server_apps.applications.tmux;
             (s.terminal.id, s.terminal.launch(tmux, columns, rows))
         });
@@ -1433,12 +1434,15 @@ pub(crate) fn header(ui: Ui, window: u32) -> impl Widget {
             .fill(icons::glyph(Icon::More)),
     ))
 }
-/// The folder the shown tab is in, for what is opened from there.
+/// The folder the shown tab is in, for what is opened from there. Only the server's tmux can be
+/// asked for it: what a tab prints about its folder may be old, or another computer's.
 fn current_folder(s: &State) -> Folder {
-    let directory = s.terminal.current_directory();
-    directory
-        .filter(|directory| directory_supported(directory))
-        .map_or(Folder::Unknown, Folder::At)
+    let tab = &s.terminal.active;
+    if tab.in_tmux && tab.status == Status::Running {
+        Folder::Terminal(tab.persistent_id.clone())
+    } else {
+        Folder::Unknown
+    }
 }
 /// What `terminal.js` gets of the shown terminal. The sessions' threads get the colours in it with
 /// it, so both answer programs with the same ones.
@@ -1640,6 +1644,95 @@ fn page(ui: Ui, window: u32) -> impl Widget {
 #[cfg(test)]
 mod reply_tests {
     use super::*;
+
+    #[test]
+    fn m2_review_initial_directory_is_not_a_live_cwd() {
+        let mut s = State::new(Default::default(), "/".into(), String::new());
+        s.terminal.active = SessionState {
+            id: 1,
+            directory: Some("/srv/old".into()),
+            status: Status::Running,
+            ..Default::default()
+        };
+        // A shell has changed directory. Simulate its OSC 7 notification.
+        let event = TerminalEvent::Output {
+            id: 1,
+            bytes: b"\x1b]7;file:///srv/new\x07".to_vec(),
+        };
+        update(&mut s.session_mut(), event);
+        let folder = current_folder(&s);
+        assert!(
+            folder == Folder::At("/srv/new".into()) || folder == Folder::Unknown,
+            "toolbar still offers {folder:?}"
+        );
+    }
+
+    /// The folder of a tab is asked of the shell that is in front in it, as long as that runs in
+    /// the server's tmux. Where the tab was opened is only for opening it again.
+    #[test]
+    fn the_folder_is_that_of_the_shown_tabs_shell() {
+        use crate::automation::copilot_panel::tests::Bench;
+
+        let bench = Bench::new();
+        let state = bench.ui.state;
+        let (requests, _kept) = worker::request_channel();
+        let tab = |id: &str, directory: &str| arcnix_core::desktop::server_apps::TerminalTab {
+            id: id.into(),
+            name: None,
+            directory: Some(directory.into()),
+            shell: None,
+        };
+        let saved = arcnix_core::desktop::server_apps::TerminalLayout {
+            tabs: vec![tab("aa-1", "/srv/old"), tab("bb-2", "/srv/other")],
+            active: "aa-1".into(),
+            ..Default::default()
+        };
+        let folder = || state.with(current_folder);
+        let started = || {
+            state.revise(|s| {
+                let id = s.terminal.id;
+                let input = terminal_worker::InputPort::for_test();
+                update(&mut s.session_mut(), TerminalEvent::Started { id, input });
+            });
+        };
+        let asks = |id: &str| Folder::Terminal(id.into());
+        // The same tabs, on a new connection each time.
+        for tmux in [true, false, true] {
+            state.revise(|s| {
+                disconnected(&mut s.session_mut());
+                s.worker = Some((1, requests.clone()));
+                s.server_apps.applications.tmux = tmux;
+                restore(&mut s.terminal, &saved);
+            });
+            assert_eq!(folder(), Folder::Unknown, "it does not run yet");
+            bench.ui.terminal_start(100, 30);
+            assert_eq!(folder(), Folder::Unknown);
+            started();
+            let expected = |id| if tmux { asks(id) } else { Folder::Unknown };
+            assert_eq!(folder(), expected("aa-1"));
+            state.revise(|s| s.terminal.select(2));
+            assert_eq!(folder(), Folder::Unknown, "nor does this one");
+            bench.ui.terminal_start(100, 30);
+            started();
+            assert_eq!(folder(), expected("bb-2"));
+            state.revise(|s| s.terminal.select(1));
+            assert_eq!(folder(), expected("aa-1"));
+            // What is saved is where they were opened, as before.
+            let layout = state.revise(|s| layout(&s.session_mut()));
+            assert_eq!(layout.tabs, saved.tabs);
+
+            // It ended, and is opened again in place.
+            let id = state.with(|s| s.terminal.id);
+            state.revise(|s| {
+                let ended = TerminalEvent::Exited { id, code: None };
+                update(&mut s.session_mut(), ended);
+            });
+            assert_eq!(folder(), Folder::Unknown);
+            bench.ui.terminal_start(100, 30);
+            started();
+            assert_eq!(folder(), expected("aa-1"));
+        }
+    }
 
     /// Every tab answers with the colours the page was last given, also after a theme change.
     #[test]

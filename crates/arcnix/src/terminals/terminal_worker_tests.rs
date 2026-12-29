@@ -634,6 +634,123 @@ fn a_command_tab_starts_only_in_its_folder() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Where a tab's shell is now, whatever folder the tab was opened in, asked beside the tab as the
+/// toolbar does. With something else in front that shows another place, there is no answer.
+#[test]
+#[ignore = "requires tools/copilot_command_vm.py"]
+fn a_tab_is_where_its_shell_is_now() -> anyhow::Result<()> {
+    use anyhow::{Context as _, ensure};
+    use arcnix_core::connection::remote::{PendingConnection, RemoteSession};
+    use arcnix_core::connection::terminal::{
+        Pty, TerminalMode, TerminalSessionOpener as _, current_directory,
+    };
+
+    let ready = std::fs::read(std::env::var("ARCNIX_TEST_COMMAND_VM")?)?;
+    let ready: serde_json::Value = serde_json::from_slice(&ready)?;
+    let connect = |account: &str| -> anyhow::Result<RemoteSession> {
+        let address = ready["address"].as_str().context("ready file")?;
+        let address: std::net::SocketAddrV4 = address.parse()?;
+        ensure!(address.ip().is_private(), "Only a local VM");
+        let pending = PendingConnection::open(&ServerProfile {
+            host: address.ip().to_string(),
+            port: address.port(),
+            username: account.into(),
+            auth: arcnix_core::config::model::AuthMethod::Password,
+            ..Default::default()
+        })?;
+        let fingerprint = pending.fingerprint().to_owned();
+        let secret = ready["accounts"][account].as_str().context("ready file")?;
+        pending.authenticate(secret, &fingerprint)
+    };
+    let (remote, other) = (connect("free")?, connect("denied")?);
+    ensure!(remote.exec("command -v tmux")?.exit_code == 0, "no tmux");
+    let root = remote.exec("mktemp -d /var/tmp/arcnix-now.XXXXXX")?.stdout;
+    let root = root.trim_end();
+    ensure!(root.starts_with("/var/tmp/arcnix-now."));
+    let quote = arcnix_core::automation::remote_tasks::quote;
+    let old = format!("{root}/old");
+    // The same but for the space at the end.
+    let new = format!("{root}/商城 it's C#S ");
+    let twin = new.trim_end();
+    let odd = format!("{root}/line\nline");
+    let [old_, new_, twin_, odd_, gone_] =
+        [&old, &new, twin, &odd, &format!("{root}/gone")].map(quote);
+    remote.exec(&format!("mkdir {old_} {new_} {twin_} {odd_} {gone_}"))?;
+
+    let open = |session: &str| -> anyhow::Result<Pty> {
+        let directory = Some(&*old);
+        connect("free")?.open_terminal(
+            100,
+            30,
+            TerminalMode::Persistent {
+                session,
+                directory,
+                only_there: false,
+            },
+        )
+    };
+    let place = |session: &str| current_directory(&remote, session);
+    // Types a line, if any, and waits until the answer is the one expected.
+    let after = |tab: &mut Pty, session: &str, line: &str, expected: Option<&str>| {
+        if !line.is_empty() {
+            tab.input(format!("{line}\r").into_bytes())?;
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            tab.poll(65_536)?;
+            let now = place(session)?;
+            if now.as_deref() == expected {
+                return Ok(());
+            }
+            ensure!(Instant::now() < deadline, "{line}: {now:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let result = (|| -> anyhow::Result<()> {
+        let (first, second) = ("c0de-f1", "c0de-f2");
+        assert_eq!(place(first)?, None, "no such terminal");
+        let mut tab = open(first)?;
+        after(&mut tab, first, "", Some(&old))?;
+        after(&mut tab, first, &format!("cd {new_}"), Some(&new))?;
+        // Another tab has a place of its own.
+        let mut behind = open(second)?;
+        after(&mut behind, second, "", Some(&old))?;
+        after(&mut behind, second, "cd /usr", Some("/usr"))?;
+        assert_eq!(place(first)?.as_deref(), Some(&*new));
+        // Another account's terminal of that name is not this one.
+        assert_eq!(current_directory(&other, first)?, None);
+        // The connection ends, and the tab is opened again with the folder that was saved for it.
+        drop(tab);
+        let mut tab = open(first)?;
+        after(&mut tab, first, "", Some(&new))?;
+        // A shell in the shell; what it prints about its folder does not count.
+        let says = "printf '\\033]7;file:///etc\\007'";
+        after(&mut tab, first, "sh", Some(&new))?;
+        after(&mut tab, first, &format!("{says}; cd {twin_}"), Some(twin))?;
+        after(&mut tab, first, "exit", Some(&new))?;
+        // Not a shell: what it shows may be anywhere.
+        after(&mut tab, first, "env -u TMUX tmux -L arcnix-inner", None)?;
+        after(&mut tab, first, "exit", Some(&new))?;
+        after(&mut tab, first, "sleep 2", None)?;
+        after(&mut tab, first, "", Some(&new))?;
+        // Folders that can't be named, or are not there any more.
+        after(&mut tab, first, &format!("cd {root}/line*"), None)?;
+        after(&mut tab, first, "cd /usr/bin", Some("/usr/bin"))?;
+        after(&mut tab, first, &format!("cd {gone_}; rmdir {gone_}"), None)?;
+        after(&mut tab, first, "cd /", Some("/"))?;
+        after(&mut tab, first, "exit", None)?;
+        assert_eq!(place(second)?.as_deref(), Some("/usr"));
+        Ok(())
+    })();
+    remote.exec(&format!(
+        "for tab in f1 f2; do tmux -L arcnix kill-session -t terminal-c0de-$tab; done 2>/dev/null; \
+         tmux -L arcnix-inner kill-server 2>/dev/null; \
+         rmdir {gone_} 2>/dev/null; rmdir {old_} {new_} {twin_} {odd_} {}",
+        quote(root)
+    ))?;
+    result
+}
+
 /// The text of terminal output, without its escape sequences.
 fn plain(raw: &str) -> String {
     let (mut text, mut rest) = (String::new(), raw);
