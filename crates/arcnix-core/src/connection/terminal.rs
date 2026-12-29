@@ -31,6 +31,9 @@ pub enum TerminalMode<'a> {
     Persistent {
         session: &'a str,
         directory: Option<&'a str>,
+        /// Start in `directory` or not at all. Without it, tmux goes to the home folder when the
+        /// folder is gone.
+        only_there: bool,
     },
 }
 
@@ -46,9 +49,11 @@ impl TerminalSessionOpener for crate::connection::remote::RemoteSession {
             TerminalMode::WindowsProfile { profile, directory } => {
                 self.into_windows_terminal(columns, rows, profile, directory)
             }
-            TerminalMode::Persistent { session, directory } => {
-                self.into_terminal_persistent(columns, rows, session, directory)
-            }
+            TerminalMode::Persistent {
+                session,
+                directory,
+                only_there,
+            } => self.into_terminal_persistent(columns, rows, session, directory, only_there),
         }
     }
 }
@@ -94,14 +99,21 @@ pub fn validate_session(session: &str) -> Result<()> {
     Ok(())
 }
 pub fn resume_command(session: &str, directory: Option<&str>) -> Result<String> {
+    resume_from(session, directory, false)
+}
+fn resume_from(session: &str, directory: Option<&str>, only_there: bool) -> Result<String> {
     validate_session(session)?;
     if let Some(directory) = directory {
         validate_directory(directory)?;
     }
     Ok(format!(
-        "# arcnix:terminal:resume\nexec tmux -L arcnix new-session -A -s {}{} \\; \
+        "# arcnix:terminal:resume\n{}exec tmux -L arcnix new-session -A -s {}{} \\; \
          set-option mouse on \\; set-window-option -q pane-scrollbars on \\; \
          set-window-option -q pane-scrollbars-position right",
+        directory
+            .filter(|_| only_there)
+            .map(|d| format!("cd -- {} && ", crate::automation::remote_tasks::quote(d)))
+            .unwrap_or_default(),
         crate::automation::remote_tasks::quote(&format!("terminal-{session}")),
         directory
             .map(|d| format!(" -c {}", crate::automation::remote_tasks::quote(d)))
@@ -136,12 +148,13 @@ impl Pty {
         rows: u32,
         id: &str,
         directory: Option<&str>,
+        only_there: bool,
     ) -> Result<Self> {
         Self::open_command(
             session,
             columns,
             rows,
-            Some(&resume_command(id, directory)?),
+            Some(&resume_from(id, directory, only_there)?),
         )
     }
     pub(crate) fn open_command(
@@ -284,5 +297,39 @@ mod tests {
         }
         assert!(directory_command(&format!("/{}", "x".repeat(16_384))).is_err());
         assert!(directory_command("/").is_ok());
+    }
+
+    /// tmux itself would go to the home folder when the one it is given is gone.
+    #[cfg(unix)]
+    #[test]
+    fn a_tab_for_one_folder_starts_there_or_not_at_all() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = tempfile::tempdir().unwrap();
+        let tmux = root.path().join("tmux");
+        std::fs::write(&tmux, "#!/bin/sh\npwd\n").unwrap();
+        std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let folder = root.path().canonicalize().unwrap().join("商城 it's ");
+        let folder = folder.to_str().unwrap();
+        let run = |only_there| {
+            let command = resume_from("a-1", Some(folder), only_there).unwrap();
+            assert!(command.starts_with("# arcnix:terminal:resume\n"));
+            let output = std::process::Command::new("/bin/sh")
+                .args(["-c", &command])
+                .current_dir("/")
+                .env("PATH", root.path())
+                .output()
+                .unwrap();
+            let shown = String::from_utf8(output.stdout).unwrap();
+            (output.status.success(), shown)
+        };
+        assert_eq!(run(true), (false, String::new()), "tmux is not started");
+        assert!(run(false).0);
+        std::fs::create_dir(folder).unwrap();
+        assert_eq!(run(true), (true, format!("{folder}\n")));
+        assert_eq!(
+            resume_from("a-1", Some("/a"), false).unwrap(),
+            resume_command("a-1", Some("/a")).unwrap()
+        );
     }
 }

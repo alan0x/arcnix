@@ -23,6 +23,8 @@ pub enum Action {
         rows: u32,
         session: String,
         directory: Option<String>,
+        /// Start in `directory` or not at all, as [`Action::OpenHere`] does.
+        only_there: bool,
     },
     /// `shell` picks an installed local shell; SSH sessions ignore it.
     Open {
@@ -293,6 +295,7 @@ struct OpenRequest {
     rows: u32,
     directory: Option<String>,
     persistent: Option<String>,
+    only_there: bool,
     shell: Option<String>,
     serial: u64,
 }
@@ -308,6 +311,7 @@ fn spawn_session(
         rows,
         directory,
         persistent,
+        only_there,
         shell,
         serial,
     } = request;
@@ -376,6 +380,7 @@ fn spawn_session(
                 TerminalMode::Persistent {
                     session,
                     directory: directory.as_deref(),
+                    only_there,
                 }
             } else if let Some(directory) = directory.as_deref() {
                 TerminalMode::Directory(directory)
@@ -539,7 +544,15 @@ pub fn start(
                             rows,
                             session: _,
                             directory: _,
+                            only_there: _,
                         } => {
+                            let only_there = matches!(
+                                action,
+                                Action::Resume {
+                                    only_there: true,
+                                    ..
+                                }
+                            );
                             let (directory, persistent, shell) = match action {
                                 Action::OpenHere {
                                     directory, shell, ..
@@ -583,6 +596,7 @@ pub fn start(
                                             rows,
                                             directory,
                                             persistent,
+                                            only_there,
                                             shell,
                                             serial,
                                         },

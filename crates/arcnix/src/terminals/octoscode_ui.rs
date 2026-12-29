@@ -824,6 +824,7 @@ mod tests {
     #[test]
     fn it_opens_in_a_new_tab_and_waits_for_enter() {
         let bench = bench(installed());
+        let _worker = worker(&bench);
         for text in [
             "Octoscode 0.3.1 · /home/arcnix/.cargo/bin/octoscode",
             "Octos 2.0.3 · /home/arcnix/.octos/bin/octos",
@@ -971,6 +972,7 @@ mod tests {
             ..installed()
         };
         let bench = bench(missing.clone());
+        let _worker = worker(&bench);
         let state = bench.ui.state;
         assert!(!bench.offers("Put in terminal"));
         bench.ui.save_octoscode_installer();
@@ -1086,6 +1088,7 @@ mod tests {
     #[test]
     fn nothing_prepared_for_one_account_reaches_another() {
         let bench = Bench::new();
+        let _worker = worker(&bench);
         bench.mount(col().fill((body(&bench.ui), row().fill(buttons(&bench.ui)))));
         let state = bench.ui.state;
         bench.ui.review_octoscode_installation();

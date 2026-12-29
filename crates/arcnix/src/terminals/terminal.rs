@@ -397,6 +397,14 @@ struct Metadata<'a> {
     sessions: Vec<u64>,
     command: &'a Option<UiCommand>,
 }
+impl SessionState {
+    /// What was to be typed into a terminal that is not there is for no other one.
+    fn forget_input(&mut self) {
+        self.input_port = None;
+        self.paste.clear();
+        self.submit = false;
+    }
+}
 impl TerminalState {
     fn begin_tab(
         &mut self,
@@ -462,6 +470,8 @@ impl TerminalState {
                 rows,
                 session: self.persistent_id.clone(),
                 directory,
+                // A command was written for this folder. It is not typed anywhere else.
+                only_there: !self.paste.is_empty(),
             }
         } else if let Some(directory) = directory {
             TerminalAction::OpenHere {
@@ -657,8 +667,7 @@ impl Ui {
             server_desktop::select_app(s, page);
         });
         // The command is written for the default shell, whatever the current tab runs.
-        self.terminal_open(100, 30, directory, None, true);
-        self.state.revise(|s| s.terminal.paste = command);
+        self.terminal_open_for(100, 30, directory, None, true, command);
     }
 
     pub(crate) fn terminal_open(
@@ -668,6 +677,20 @@ impl Ui {
         directory: Option<String>,
         shell: Option<String>,
         keep_active: bool,
+    ) {
+        self.terminal_open_for(columns, rows, directory, shell, keep_active, String::new());
+    }
+
+    /// `command` belongs to the tab from the start: it is typed there once its shell runs, or
+    /// nowhere.
+    fn terminal_open_for(
+        &self,
+        columns: u32,
+        rows: u32,
+        directory: Option<String>,
+        shell: Option<String>,
+        keep_active: bool,
+        command: String,
     ) {
         if !self.state.with(State::terminal_available) {
             return;
@@ -689,8 +712,11 @@ impl Ui {
                 s.local_desktop == Some(local_desktop::Target::Native)
                     || (windows_terminal(s) && WindowsProfile::from_id(id).is_some())
             });
-            s.terminal
-                .begin_tab(position, directory, shell, keep_active)
+            let previous = s
+                .terminal
+                .begin_tab(position, directory, shell, keep_active);
+            s.terminal.paste = command;
+            previous
         });
         if let Some(id) = previous {
             self.send(Action::Terminal(TerminalAction::Close { id }));
@@ -699,11 +725,20 @@ impl Ui {
         self.terminal_launch(columns, rows);
     }
     fn terminal_launch(&self, columns: u32, rows: u32) {
-        let action = self.state.with(|s| {
-            s.terminal
-                .launch(s.server_apps.applications.tmux, columns, rows)
+        let (id, action) = self.state.with(|s| {
+            let tmux = s.server_apps.applications.tmux;
+            (s.terminal.id, s.terminal.launch(tmux, columns, rows))
         });
-        self.send(action);
+        if let Err((_, message)) = self.submit_worker(action) {
+            self.log(message);
+            self.state.revise(|s| {
+                if let Some(session) = s.terminal.session_mut(id) {
+                    session.forget_input();
+                    session.status = Status::Failed;
+                    session.error = message.into();
+                }
+            });
+        }
     }
     fn terminal_switch(&self, id: u64) {
         self.state.revise(|s| {
@@ -997,12 +1032,12 @@ pub(crate) fn update(s: &mut SessionMut<'_>, event: TerminalEvent) -> Option<(St
             });
         }
         TerminalEvent::Exited { code, .. } => {
-            session.input_port = None;
+            session.forget_input();
             session.status = Status::Exited;
             session.exit_code = code;
         }
         TerminalEvent::Failed { message, .. } => {
-            session.input_port = None;
+            session.forget_input();
             session.status = Status::Failed;
             session.error = message;
         }
@@ -1625,6 +1660,92 @@ mod reply_tests {
             seen.push(colors);
         }
         assert_ne!(seen[0], seen[1]);
+    }
+
+    /// A command belongs to the tab that was opened for it. When that tab does not come to be, it
+    /// is typed nowhere: not in the tabs that are there, nor when this one is opened again.
+    #[test]
+    fn a_command_is_typed_in_its_own_tab_or_nowhere() {
+        use crate::automation::copilot_panel::tests::Bench;
+
+        let bench = Bench::new();
+        let state = bench.ui.state;
+        let (requests, kept) = worker::request_channel();
+        state.revise(|s| {
+            s.worker = Some((1, requests));
+            s.server_apps.applications.tmux = true;
+            s.terminal.next_id = 2;
+            s.terminal.active = SessionState {
+                id: 1,
+                status: Status::Running,
+                ..Default::default()
+            };
+            s.terminal.add_tab_for_test(2, false);
+        });
+        let opened = || {
+            let mut opened = kept.try_iter().filter_map(|(request, _)| {
+                let Action::Terminal(TerminalAction::Resume {
+                    id,
+                    directory,
+                    only_there,
+                    ..
+                }) = request.action
+                else {
+                    return None;
+                };
+                Some((id, directory, only_there))
+            });
+            let first = opened.next();
+            assert!(opened.next().is_none());
+            first
+        };
+        let event = |event| {
+            state.revise(|s| update(&mut s.session_mut(), event));
+        };
+        let waits = |id| state.with(|s| s.terminal.session(id).unwrap().paste.clone());
+        let folder = || Some("/srv/shop".to_owned());
+
+        bench.ui.terminal_with_command_in("run it".into(), folder());
+        assert_eq!(opened(), Some((3, folder(), true)));
+        assert_eq!([waits(1), waits(2), waits(3)], ["", "", "run it"]);
+        event(TerminalEvent::Failed {
+            id: 3,
+            message: "refused".into(),
+        });
+        assert_eq!(waits(3), "");
+        bench.ui.terminal_start(100, 30);
+        assert_eq!(opened(), Some((4, folder(), false)), "without the command");
+        assert_eq!(waits(4), "");
+
+        // The folder is gone: the shell ends as soon as it starts.
+        bench.ui.terminal_with_command_in("run it".into(), folder());
+        event(TerminalEvent::Started {
+            id: 5,
+            input: terminal_worker::InputPort::for_test(),
+        });
+        state.with(|s| assert!(s.terminal.paste_revision == 1 && !s.terminal.submit));
+        event(TerminalEvent::Exited {
+            id: 5,
+            code: Some(1),
+        });
+        assert_eq!(waits(5), "");
+
+        // The request can't even be sent.
+        drop(kept);
+        bench.ui.terminal_with_command_in("run it".into(), folder());
+        state.with(|s| {
+            assert!(s.terminal.id == 6 && s.terminal.status == Status::Failed);
+            assert!(!s.terminal.error.is_empty());
+        });
+        assert_eq!(
+            [1, 2, 4, 5, 6].map(waits),
+            [""; 5],
+            "nothing is left to type"
+        );
+        state.with(|s| {
+            let first = s.terminal.session(1).unwrap();
+            assert!(first.status == Status::Running && first.paste_revision == 0);
+        });
     }
 
     #[test]

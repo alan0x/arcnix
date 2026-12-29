@@ -501,6 +501,123 @@ fn octoscode_starts_with_an_empty_composer() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A tab for a command starts in its folder or not at all, with tmux and without: tmux by itself
+/// goes to the home folder. The folder arrives as it is, whatever its name.
+#[test]
+#[ignore = "requires tools/copilot_command_vm.py"]
+fn a_command_tab_starts_only_in_its_folder() -> anyhow::Result<()> {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicU64;
+
+    use anyhow::{Context as _, ensure};
+    use arcnix_core::connection::remote::PendingConnection;
+
+    use super::terminal_worker::{Command, Target, start};
+
+    let ready = std::fs::read(std::env::var("ARCNIX_TEST_COMMAND_VM")?)?;
+    let ready: serde_json::Value = serde_json::from_slice(&ready)?;
+    let text = |value: &serde_json::Value| value.as_str().map(str::to_owned).context("ready file");
+    let addr: std::net::SocketAddrV4 = text(&ready["address"])?.parse()?;
+    ensure!(addr.ip().is_private(), "Only a local VM");
+    let profile = ServerProfile {
+        id: "command-tab".into(),
+        host: addr.ip().to_string(),
+        port: addr.port(),
+        username: "free".into(),
+        auth: arcnix_core::config::model::AuthMethod::Password,
+        ..Default::default()
+    };
+    let secret = text(&ready["accounts"]["free"])?;
+    let pending = PendingConnection::open(&profile)?;
+    let fingerprint = pending.fingerprint().to_owned();
+    let remote = pending.authenticate(&secret, &fingerprint)?;
+    ensure!(remote.exec("command -v tmux")?.exit_code == 0, "no tmux");
+    let (events, rx) = async_channel::unbounded();
+    let worker = start(events, Arc::new(AtomicU64::new(1)));
+    worker.send(Command::Attach {
+        epoch: 1,
+        target: Target::Ssh {
+            profile: Box::new(profile),
+            fingerprint,
+            secret: secret.into(),
+        },
+    })?;
+    // Where the tab is, or nothing when its shell ended by itself.
+    let place = |id: u64, action: Term| -> anyhow::Result<Option<String>> {
+        worker.send(Command::Request {
+            epoch: 1,
+            serial: id,
+            action,
+        })?;
+        let (mut raw, mut asked) = (String::new(), false);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            ensure!(Instant::now() < deadline, "{raw}");
+            match receive(&rx, 15)?.update {
+                Update::Terminal(Event::Started { id: tab, input }) if tab == id => {
+                    ensure!(input.write(b"printf 'at<%s>\\n' \"$PWD\"\r"));
+                    asked = true;
+                }
+                Update::Terminal(Event::Output { id: tab, bytes }) if tab == id => {
+                    raw.push_str(&String::from_utf8_lossy(&bytes));
+                    let shown = plain(&raw);
+                    let mut places = shown.split("at<").skip(1).filter_map(|rest| {
+                        let place = rest.split_once('>')?.0;
+                        place.starts_with('/').then(|| place.to_owned())
+                    });
+                    if let Some(place) = places.next() {
+                        return Ok(Some(place));
+                    }
+                }
+                Update::Terminal(Event::Exited { id: tab, code }) if tab == id => {
+                    ensure!(asked && code != Some(0), "{code:?} {raw}");
+                    return Ok(None);
+                }
+                Update::Terminal(Event::Failed { message, .. }) => anyhow::bail!("{message}"),
+                _ => {}
+            }
+        }
+    };
+    let folder = "/var/tmp/arcnix 商城 it's";
+    let quoted = arcnix_core::automation::remote_tasks::quote(folder);
+    let gone = format!("{folder}/gone");
+    let resume = |id: u64, directory: &str, only_there| Term::Resume {
+        id,
+        columns: 200,
+        rows: 40,
+        session: format!("c0de-{id}"),
+        directory: Some(directory.to_owned()),
+        only_there,
+    };
+    let here = |id: u64, directory: &str| Term::OpenHere {
+        id,
+        columns: 200,
+        rows: 40,
+        directory: directory.to_owned(),
+        shell: None,
+    };
+    remote.exec(&format!("mkdir -p {quoted}"))?;
+    let result = (|| -> anyhow::Result<_> {
+        Ok([
+            place(1, resume(1, folder, true))?,
+            place(2, resume(2, &gone, true))?,
+            place(3, resume(3, &gone, false))?,
+            place(4, here(4, folder))?,
+            place(5, here(5, &gone))?,
+        ])
+    })();
+    for id in 1..=5 {
+        remote.exec(&format!(
+            "tmux -L arcnix kill-session -t terminal-c0de-{id} 2>/dev/null; :"
+        ))?;
+    }
+    remote.exec(&format!("rmdir {quoted}"))?;
+    let home = Some("/home/free".to_owned());
+    let folder = Some(folder.to_owned());
+    assert_eq!(result?, [folder.clone(), None, home, folder, None]);
+    Ok(())
+}
+
 /// The text of terminal output, without its escape sequences.
 fn plain(raw: &str) -> String {
     let (mut text, mut rest) = (String::new(), raw);

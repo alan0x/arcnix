@@ -1195,6 +1195,7 @@ impl RemoteSession {
         rows: u32,
         id: &str,
         directory: Option<&str>,
+        only_there: bool,
     ) -> Result<crate::connection::terminal::Pty> {
         crate::connection::terminal::Pty::resume(
             self.into_ssh_session(),
@@ -1202,6 +1203,7 @@ impl RemoteSession {
             rows,
             id,
             directory,
+            only_there,
         )
     }
     pub fn sftp_available(&self) -> bool {

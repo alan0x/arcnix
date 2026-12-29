@@ -723,7 +723,7 @@ Compose 内置 Nginx、Redis、Caddy。定义与清单存放于 `~/.arcnix/apps/
 
 Disks 通过有限 lsblk/findmnt 查询设备、分区及挂载使用量，不提供分区或格式化操作；未知容量保留为未知，挂载点可打开 Files。Services 合并 list-units 和 list-unit-files，区分运行状态与开机启用状态；enable/disable 不隐式启动／停止。新启动任务以审核后的系统服务执行，用户脚本存放于目标用户 ~/.arcnix/services/<name>/run.sh，单元在 /etc/systemd/system/arcnix-startup-<name>.service，启用后需独立启动。持续程序由 systemd 管理，客户端无需常驻。
 
-Terminal 仅保留一个窗口标题栏，整合标签与操作菜单，不重复服务器地址。布局保存最多 32 个标签的独立 ID、名称、初始目录、活动标签及窗口最大化状态，不保存输出或输入历史。检测到 tmux 后使用独立 arcnix socket 中的 terminal-<id> 会话，重新连接恢复已有屏幕、目录和程序；关闭标签或客户端只分离连接，exit 才结束对应 shell。未检测到 tmux 时只恢复布局，不自动安装。tmux 默认不跨服务器重启保活。
+Terminal 仅保留一个窗口标题栏，整合标签与操作菜单，不重复服务器地址。布局保存最多 32 个标签的独立 ID、名称、初始目录、活动标签及窗口最大化状态，不保存输出或输入历史。检测到 tmux 后使用独立 arcnix socket 中的 terminal-<id> 会话，重新连接恢复已有屏幕、目录和程序；关闭标签或客户端只分离连接，exit 才结束对应 shell。为待提交的命令打开的标签只会在命令所针对的文件夹中启动，否则结束（tmux 本身会转到主文件夹）；命令只属于该标签：标签无法打开时，不会输入到任何地方，重新连接该标签时也不会。未检测到 tmux 时只恢复布局，不自动安装。tmux 默认不跨服务器重启保活。
 
 扩展验证入口为 `python tools/desktop_extensions_smoke.py` 和 `cargo test -p arcnix-core --test desktop_extensions_integration --locked -- --ignored --nocapture`（设置下述 WSL 发行版变量）。前者覆盖主题边界、Disks 浏览、Services、Compose 和 DNF/Snap 安装及终端跨进程恢复；后者执行真实 Linux 磁盘查询、私有工具命令、隔离挂载中的 systemd 配置验证，以及真实 tmux 的重复连接。不会安装真实软件包或联系 Docker daemon。
 
