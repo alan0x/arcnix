@@ -86,7 +86,7 @@ fn catalog_tile(ui: Ui, app: DesktopApp, in_files: bool) -> impl Widget {
             text().class("desktop-app-label").content(label.clone()),
         ))
         .on_press(move || launch(&open, app));
-    if in_files || matches!(target, Target::UserApp(_)) {
+    if in_files {
         return fragment(tile);
     }
     let dock = arcnix_core::desktop::desktop_customization::DockItem::App(app);

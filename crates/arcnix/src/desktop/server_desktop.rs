@@ -128,7 +128,7 @@ pub(crate) fn app_page(app: DesktopApp) -> WorkspacePage {
     }
 }
 
-/// What an entry of the application list opens.
+/// What an entry of the application list, the desktop or the Dock opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
     /// A window of this desktop.
@@ -156,6 +156,13 @@ impl Target {
         match self {
             Self::Page(page) => app_class(page),
             Self::UserApp(UserApp::Octoscode) => "app-octoscode",
+        }
+    }
+
+    pub(crate) fn icon(self) -> Icon {
+        match self {
+            Self::Page(page) => app_icon(page),
+            Self::UserApp(UserApp::Octoscode) => Icon::Octoscode,
         }
     }
 }
@@ -339,7 +346,7 @@ pub(crate) fn available_apps(s: &State) -> Vec<WorkspacePage> {
         .collect()
 }
 
-/// Everything the application list offers: Arcnix's own applications, and then those of the
+/// Everything the desktop can offer an icon for: Arcnix's own applications, and then those of the
 /// account that were found and can be opened as they are.
 pub(crate) fn launchable(s: &State) -> Vec<DesktopApp> {
     let account = [DesktopApp::Octoscode].into_iter().filter(

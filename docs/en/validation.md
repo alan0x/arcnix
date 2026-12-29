@@ -8,6 +8,8 @@ In progress. Checked with automated tests on macOS ARM64, and against the dispos
 - **Folders.** On the server, a folder that is missing, one the account may not enter and a file each leave the dialog open and open no tab; one with spaces, Chinese and a quote in its name arrives as it is (`the_dialog_works_with_a_real_server`). An answer that comes after the dialog was closed, the folder was edited or another account came to the front opens nothing.
 - **Files.** The menu entry shows for a folder and for the folder that is open, and not for a file, a link, several items or a name a terminal can't take. The dialog keeps the folder that was selected.
 - **Application list.** Listed and found by search only when both programs were found, never on this computer's own desktop. Opening it shows the review and creates no window.
+- **Icon and Dock.** On the desktop by default, in the Dock only after pinning; hiding, unpinning and restoring the defaults work, and the old choice to show no applications covers it. When the program goes away and comes back, and when other icons are moved meanwhile, the pin, the place and the hidden icon stay. A search saves nothing.
+- **Settings of other versions.** Settings with Octoscode in every list were read with a name the parser can't know, as an earlier version does: only that name is missing. An earlier release itself was not run on them.
 
 ## Octoscode in App Center, M1 (2026-12-29)
 

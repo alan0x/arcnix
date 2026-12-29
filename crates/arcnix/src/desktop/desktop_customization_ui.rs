@@ -5,10 +5,13 @@ use arcnix_core::desktop::desktop_customization::{
 };
 use arcnix_core::desktop::desktop_shortcuts::Action as KeyAction;
 use arcnix_core::desktop::server_apps::DesktopApp;
+use arcnix_core::software::user_apps::UserApp;
 use serde::Deserialize;
 
 use crate::i18n::desktop as i18n;
 use crate::server_apps_worker::{Action as AppAction, Reply};
+use crate::server_desktop::Target;
+use crate::software::user_apps_ui::Folder;
 use crate::*;
 
 #[derive(Clone, Default)]
@@ -156,9 +159,8 @@ fn find_file<'a>(s: &'a State, name: &str) -> Option<&'a FileEntry> {
 
 fn desktop_icons(s: &State) -> Vec<Shortcut> {
     let settings = appearance(s);
-    let mut icons: Vec<_> = server_desktop::available_apps(s)
+    let mut icons: Vec<_> = server_desktop::launchable(s)
         .into_iter()
-        .filter_map(server_desktop::app_id)
         .filter(|&app| shortcut_visible(s, app))
         .map(Shortcut::App)
         .collect();
@@ -211,6 +213,12 @@ fn default_app_shortcut(s: &State, app: DesktopApp) -> bool {
     }
 }
 
+/// The Dock starts with what the desktop starts with, except the account's own applications: those
+/// are only in the Dock when the person puts them there.
+fn default_dock_pin(s: &State, app: DesktopApp) -> bool {
+    matches!(server_desktop::target(app), Target::Page(_)) && default_app_shortcut(s, app)
+}
+
 pub(super) fn set_shortcut_visible(ui: &Ui, app: DesktopApp, visible: bool) {
     if ui.state.with(|s| shortcut_visible(s, app)) == visible {
         return;
@@ -222,6 +230,7 @@ pub(super) fn set_shortcut_visible(ui: &Ui, app: DesktopApp, visible: bool) {
             prefs.hidden = server_desktop::APP_LAUNCHERS
                 .into_iter()
                 .filter_map(server_desktop::app_id)
+                .chain(octoscode_ui::AVAILABLE.then_some(DesktopApp::Octoscode))
                 .filter(|&id| ui.state.with(|s| default_app_shortcut(s, id)))
                 .collect();
             prefs.show_apps = true;
@@ -237,10 +246,7 @@ pub(super) fn set_shortcut_visible(ui: &Ui, app: DesktopApp, visible: bool) {
 }
 
 fn available_shortcuts(s: &State) -> Vec<DockItem> {
-    let apps = server_desktop::available_apps(s)
-        .into_iter()
-        .filter_map(server_desktop::app_id)
-        .map(DockItem::App);
+    let apps = server_desktop::launchable(s).into_iter().map(DockItem::App);
     let system_icons = [SystemIcon::Home, SystemIcon::Trash]
         .into_iter()
         .filter(|&icon| icon != SystemIcon::Trash || s.local_desktop.is_none())
@@ -280,7 +286,7 @@ pub(super) fn dock_pinned(s: &State, item: DockItem) -> bool {
     match item {
         DockItem::App(app) => {
             !dock.unpinned.contains(&app)
-                && (default_app_shortcut(s, app) || dock.extra_pins.contains(&app))
+                && (default_dock_pin(s, app) || dock.extra_pins.contains(&app))
         }
         DockItem::System { .. } => dock.order.contains(&item),
     }
@@ -289,7 +295,7 @@ pub(super) fn dock_pinned(s: &State, item: DockItem) -> bool {
 fn set_app_pin(s: &State, dock: &mut Dock, app: DesktopApp, pinned: bool) {
     dock.unpinned.retain(|&id| id != app);
     dock.extra_pins.retain(|&id| id != app);
-    match (default_app_shortcut(s, app), pinned) {
+    match (default_dock_pin(s, app), pinned) {
         (true, false) => dock.unpinned.push(app),
         (false, true) => dock.extra_pins.push(app),
         _ => {}
@@ -375,6 +381,28 @@ fn ordered<T: Clone + Eq>(mut icons: Vec<T>, order: &[T]) -> Vec<T> {
     sorted
 }
 
+/// An icon that opens something and has no window that could be running or in front.
+fn plain_launcher(
+    dock: bool,
+    class: &str,
+    label: &'static str,
+    open: impl Fn() + 'static,
+) -> impl Widget {
+    let place = if dock {
+        "desktop-dock-app"
+    } else {
+        "desktop-shortcut"
+    };
+    sapid::button()
+        .class(format!("{place} {class}"))
+        .name(i18n::bind(label))
+        .fill((
+            text().class("desktop-app-icon").content(""),
+            text().class("desktop-app-label").content(i18n::bind(label)),
+        ))
+        .on_press(open)
+}
+
 pub(crate) fn launchers(ui: Ui, dock: bool) -> impl Widget {
     let state = ui.state;
     each(state.map(move |s| {
@@ -389,29 +417,24 @@ pub(crate) fn launchers(ui: Ui, dock: bool) -> impl Widget {
         let id = item.value.get();
         let key = serde_json::to_string(&id).expect("valid desktop item ID");
         let body = match id {
-            Shortcut::App(app) => fragment(server_desktop::launcher(
-                ui.clone(),
-                server_desktop::app_page(app),
-                dock,
-            )),
+            Shortcut::App(app) => match server_desktop::target(app) {
+                Target::Page(page) => fragment(server_desktop::launcher(ui.clone(), page, dock)),
+                target @ Target::UserApp(user) => {
+                    let open = ui.clone();
+                    fragment(plain_launcher(
+                        dock,
+                        target.class(),
+                        target.label(),
+                        move || open.launch_user_app(user, Folder::Home),
+                    ))
+                }
+            },
             Shortcut::System(icon) => {
                 let (label, _, tile) = system_icon(icon);
-                let class = if dock {
-                    "desktop-dock-app"
-                } else {
-                    "desktop-shortcut"
-                };
                 let open = ui.clone();
-                fragment(
-                    sapid::button()
-                        .class(format!("{class} {tile}"))
-                        .name(i18n::bind(label))
-                        .fill((
-                            text().class("desktop-app-icon").content(""),
-                            text().class("desktop-app-label").content(i18n::bind(label)),
-                        ))
-                        .on_press(move || open_system_icon(&open, icon)),
-                )
+                fragment(plain_launcher(dock, tile, label, move || {
+                    open_system_icon(&open, icon)
+                }))
             }
             Shortcut::File(name) => {
                 let open = ui.clone();
@@ -1039,9 +1062,28 @@ fn dock_documents(ui: Ui, app: DesktopApp) -> impl Widget {
     })
 }
 
-fn launcher_menu(ui: Ui, app: DesktopApp, zone: Zone) -> impl Widget {
+fn hide_shortcut_action(ui: &Ui, app: DesktopApp) -> impl Widget {
+    menu_action(ui, "Hide desktop shortcut", move |ui| {
+        set_shortcut_visible(ui, app, false);
+    })
+    .enabled(ui.state.map(server_apps_ui::preferences_ready))
+}
+
+/// It has no window, so there is nothing to show, to list or to close: its terminal tabs are the
+/// terminal's.
+fn user_app_menu(ui: Ui, app: DesktopApp, user: UserApp, zone: Zone) -> impl Widget {
+    fragment((
+        menu_action(&ui, "Open", move |ui| {
+            ui.launch_user_app(user, Folder::Home)
+        }),
+        text().class("menu-divider").content(""),
+        dock_pin_action(&ui, DockItem::App(app)),
+        (zone == Zone::Desktop).then(|| hide_shortcut_action(&ui, app)),
+    ))
+}
+
+fn launcher_menu(ui: Ui, app: DesktopApp, page: WorkspacePage, zone: Zone) -> impl Widget {
     let state = ui.state;
-    let page = server_desktop::app_page(app);
     let running = state.map(move |s| server_desktop::launcher_running(s, page));
     let files = page.is_files();
     let extra = match page {
@@ -1160,12 +1202,7 @@ fn launcher_menu(ui: Ui, app: DesktopApp, zone: Zone) -> impl Widget {
         text().class("menu-divider").content(""),
         dock_pin_action(&ui, DockItem::App(app)),
         if zone == Zone::Desktop {
-            fragment(
-                menu_action(&ui, "Hide desktop shortcut", move |ui| {
-                    set_shortcut_visible(ui, app, false);
-                })
-                .enabled(state.map(server_apps_ui::preferences_ready)),
-            )
+            fragment(hide_shortcut_action(&ui, app))
         } else if page == WorkspacePage::Settings {
             fragment(menu_action(&ui, "Dock settings", |ui| {
                 open_settings(ui, SettingsPage::Dock)
@@ -1230,7 +1267,14 @@ pub(crate) fn context_menu(ui: Ui) -> impl Widget {
                     let dock = zone == Zone::Dock;
                     let file = match item {
                         Some(Shortcut::App(app)) => {
-                            return fragment(launcher_menu(ui.clone(), app, zone));
+                            return match server_desktop::target(app) {
+                                Target::Page(page) => {
+                                    fragment(launcher_menu(ui.clone(), app, page, zone))
+                                }
+                                Target::UserApp(user) => {
+                                    fragment(user_app_menu(ui.clone(), app, user, zone))
+                                }
+                            };
                         }
                         Some(Shortcut::File(name)) => Some(name),
                         Some(Shortcut::System(system)) => {
@@ -1723,11 +1767,8 @@ pub(crate) fn shortcut_settings_dialog(ui: Ui) -> impl Widget {
                         let item = item.value.get();
                         let (label, glyph) = match item {
                             DockItem::App(app) => {
-                                let page = server_desktop::app_page(app);
-                                (
-                                    server_desktop::app_label(page),
-                                    server_desktop::app_icon(page),
-                                )
+                                let target = server_desktop::target(app);
+                                (target.label(), target.icon())
                             }
                             DockItem::System { system } => {
                                 let (label, glyph, _) = system_icon(system);
@@ -2301,4 +2342,198 @@ pub(crate) fn wallpaper_controls(ui: Ui) -> impl Widget {
                 state.map(|s| s.server_apps.wallpapers.error.clone()),
             )),
         )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::automation::copilot_panel::tests::Bench;
+    use crate::software::user_apps_ui::tests::found;
+
+    const OCTOSCODE: DesktopApp = DesktopApp::Octoscode;
+    const PIN: DockItem = DockItem::App(OCTOSCODE);
+
+    /// The desktop and the Dock of a server whose settings were read. Settings are saved the usual
+    /// way; the receiver stands for the server.
+    fn bench() -> (Bench, impl Sized) {
+        let bench = Bench::showing(|ui| {
+            row().fill((
+                col().fill(launchers(ui.clone(), false)),
+                col().fill(launchers(ui.clone(), true)),
+                context_menu(ui),
+            ))
+        });
+        let (tx, rx) = crate::worker::request_channel();
+        bench.ui.state.revise(|s| {
+            s.workbench.active = server_desktop::Tab::Desktop;
+            s.worker = Some((1, tx));
+            s.sync_scope = Some("scope-a".into());
+            s.server_apps.preferences_loaded = true;
+        });
+        (bench, rx)
+    }
+
+    fn find(bench: &Bench, octoscode: bool) {
+        bench.ui.state.revise(|s| {
+            s.octoscode_discovery
+                .answer_for_test(found(octoscode, octoscode));
+        });
+    }
+
+    /// Whether it has an icon on the desktop, and one in the Dock.
+    fn shown(bench: &Bench) -> (bool, bool) {
+        let icon = Shortcut::App(OCTOSCODE);
+        let shown = bench.ui.state.with(|s| {
+            (
+                desktop_icons(s).contains(&icon),
+                dock_icons(s).contains(&icon),
+            )
+        });
+        let names = bench.texts();
+        let labels = names.iter().filter(|text| *text == "Octoscode").count();
+        assert_eq!(labels, usize::from(shown.0) + usize::from(shown.1));
+        shown
+    }
+
+    fn mentions(bench: &Bench) -> usize {
+        let saved = bench
+            .ui
+            .state
+            .with(|s| serde_json::to_string(server_apps_ui::current(s)).unwrap());
+        saved.matches("octoscode").count()
+    }
+
+    fn open_menu(bench: &Bench, zone: Zone) {
+        bench.ui.state.revise(|s| {
+            s.server_apps.customization.menu = Some(Menu {
+                zone,
+                item: Some(Shortcut::App(OCTOSCODE)),
+                x: 0,
+                y: 0,
+            });
+        });
+    }
+
+    /// Finding it puts an icon on the desktop and nothing in the Dock, and saves nothing. The
+    /// person pins it, unpins it and hides it; searches change none of that.
+    #[test]
+    fn octoscode_is_on_the_desktop_and_in_the_dock_only_when_pinned() {
+        let (bench, _server) = bench();
+        assert_eq!(shown(&bench), (false, false));
+        find(&bench, true);
+        assert_eq!(mentions(&bench), 0, "a search saves nothing");
+        if !octoscode_ui::AVAILABLE {
+            assert_eq!(shown(&bench), (false, false));
+            return;
+        }
+        assert_eq!(shown(&bench), (true, false));
+
+        open_menu(&bench, Zone::Desktop);
+        bench.press("Keep in dock");
+        assert_eq!(shown(&bench), (true, true));
+        bench.ui.state.with(|s| {
+            let dock = &appearance(s).dock;
+            assert_eq!(dock.extra_pins, [OCTOSCODE]);
+            assert!(dock.unpinned.is_empty());
+        });
+        open_menu(&bench, Zone::Desktop);
+        bench.press("Hide desktop shortcut");
+        assert_eq!(shown(&bench), (false, true));
+        // Gone from the server and back: what the person chose stays, and is only not shown.
+        let chosen = bench.ui.state.with(|s| appearance(s).clone());
+        find(&bench, false);
+        assert_eq!(shown(&bench), (false, false));
+        assert!(bench.ui.state.with(|s| appearance(s) == &chosen));
+        find(&bench, true);
+        assert_eq!(shown(&bench), (false, true));
+
+        open_menu(&bench, Zone::Dock);
+        assert!(!bench.offers("Hide desktop shortcut") && !bench.offers("Close window"));
+        bench.press("Remove from dock");
+        assert_eq!(shown(&bench), (false, false));
+        set_shortcut_visible(&bench.ui, OCTOSCODE, true);
+        assert_eq!(shown(&bench), (true, false));
+        assert_eq!(mentions(&bench), 0, "back to how it starts");
+    }
+
+    /// Moving other icons while Octoscode is not there loses neither its place nor its pin.
+    #[test]
+    fn a_place_is_kept_while_octoscode_is_away() {
+        let (bench, _server) = bench();
+        update(&bench.ui, |prefs| {
+            prefs.order = vec![Shortcut::App(OCTOSCODE), Shortcut::App(DesktopApp::Files)];
+            prefs.dock.order = vec![PIN, DockItem::App(DesktopApp::Files)];
+            prefs.dock.extra_pins = vec![OCTOSCODE];
+        });
+        find(&bench, false);
+        for zone in ["desktop", "dock"] {
+            let app = |id| serde_json::json!({"kind": "app", "id": id});
+            let epoch = bench.ui.state.with(|s| s.epoch);
+            let moved = serde_json::json!({
+                "kind": "reorder", "epoch": epoch, "zone": zone, "after": true,
+                "item": app("files"), "anchor": app("terminal"),
+            });
+            gesture(&bench.ui, &moved.to_string());
+        }
+        bench.ui.state.with(|s| {
+            let prefs = appearance(s);
+            assert_eq!(prefs.order[0], Shortcut::App(DesktopApp::Terminal));
+            assert!(prefs.order.contains(&Shortcut::App(OCTOSCODE)));
+            assert_eq!(prefs.dock.order[0], DockItem::App(DesktopApp::Terminal));
+            assert!(prefs.dock.order.contains(&PIN));
+            assert_eq!(prefs.dock.extra_pins, [OCTOSCODE]);
+        });
+        find(&bench, true);
+        let there = octoscode_ui::AVAILABLE;
+        assert_eq!(shown(&bench), (there, there));
+    }
+
+    /// "Show no applications" from before there were single choices hides it as well, also after
+    /// that is turned into single choices.
+    #[test]
+    fn octoscode_follows_the_choice_to_show_no_applications() {
+        let (bench, _server) = bench();
+        update(&bench.ui, |prefs| prefs.show_apps = false);
+        find(&bench, true);
+        assert_eq!(shown(&bench), (false, false));
+        set_shortcut_visible(&bench.ui, DesktopApp::Files, true);
+        assert_eq!(shown(&bench), (false, false));
+        assert_eq!(mentions(&bench), usize::from(octoscode_ui::AVAILABLE));
+        // Restoring the defaults is asked for, and shows it again.
+        update(&bench.ui, restore_desktop_app_icons);
+        assert_eq!(shown(&bench), (octoscode_ui::AVAILABLE, false));
+    }
+
+    /// Both icons open the review for the home folder. No window opens, and none is saved.
+    #[test]
+    fn an_icon_opens_the_review_and_no_window() {
+        let (bench, _server) = bench();
+        update(&bench.ui, |prefs| prefs.dock.extra_pins = vec![OCTOSCODE]);
+        find(&bench, true);
+        if !octoscode_ui::AVAILABLE {
+            assert_eq!(shown(&bench), (false, false));
+            return;
+        }
+        let state = bench.ui.state;
+        let reviewed = || {
+            state.with(|s| {
+                assert!(s.dialog == Some(Dialog::Octoscode));
+                assert_eq!(s.octoscode.folder_for_test(), "");
+                assert!(s.workbench.apps.is_empty() && s.workbench.windows.is_empty());
+                assert_eq!(s.terminal.session_count(), 0);
+                assert!(server_apps_ui::current(s).windows.is_empty());
+            });
+            bench.ui.close_dialog();
+        };
+        bench.press("Octoscode");
+        reviewed();
+        // And the one in the Dock, alone.
+        set_shortcut_visible(&bench.ui, OCTOSCODE, false);
+        assert_eq!(shown(&bench), (false, true));
+        bench.press("Octoscode");
+        reviewed();
+        open_menu(&bench, Zone::Dock);
+        bench.press("Open");
+        reviewed();
+    }
 }
