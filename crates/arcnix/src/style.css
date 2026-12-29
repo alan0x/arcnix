@@ -3827,6 +3827,16 @@ button,
 .octoscode-problem { color: var(--danger); line-height: 1.6; }
 .octoscode-facts { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 6px; font-size: var(--font-label); line-height: 1.6; }
 .octoscode-command { overflow-wrap: anywhere; }
+.modal-card:has(.octoscode) > .modal-footer { flex-wrap: wrap; }
+.user-app, .user-app-facts, .user-app-fact-text { display: flex; flex-direction: column; min-width: 0; }
+.user-app { gap: 12px; }
+.user-app-facts { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.user-app-fact { display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 10px 14px; border-bottom: 1px solid var(--line); font-size: 13px; line-height: 1.6; }
+.user-app-fact:last-child { border-bottom: 0; }
+.user-app-fact-name { flex: 0 0 150px; }
+.user-app-fact-text { flex: 1 1 260px; gap: 2px; overflow-wrap: anywhere; user-select: text; }
+.user-app-problem { color: var(--danger); line-height: 1.6; overflow-wrap: anywhere; }
+.user-app-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .octoscode-script { max-height: 320px; overflow: auto; white-space: pre-wrap; user-select: text; flex: none; }
 .terminal-body { display: flex; flex: 1; min-height: 0; min-width: 0; }
 .terminal-body > .terminal-surface { flex: 1; }

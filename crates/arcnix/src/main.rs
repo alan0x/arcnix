@@ -404,6 +404,8 @@ define_state! {
         compose: compose_ui::ComposeState = Default::default(),
         install: software_install_ui::InstallState = Default::default(),
         octoscode: octoscode_ui::View = Default::default(),
+        // What this account has of Octoscode, whether or not its dialog is open.
+        octoscode_discovery: octoscode_ui::Discovery = Default::default(),
         software: software::SoftwareState = Default::default(),
         operations: operations::OperationsState = Default::default(),
         metrics: observability::MetricState = Default::default(),

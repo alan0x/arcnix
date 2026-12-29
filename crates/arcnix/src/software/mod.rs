@@ -12,6 +12,7 @@ pub(crate) mod pgadmin_ui;
 pub(crate) mod port_forwarding_ui;
 pub(crate) mod redis_ui;
 pub(crate) mod software_install_ui;
+pub(crate) mod user_apps_ui;
 
 pub(crate) use package_browser::{
     Event, SoftwareState, apply_server_reply, event, on_connection_lost, packages,

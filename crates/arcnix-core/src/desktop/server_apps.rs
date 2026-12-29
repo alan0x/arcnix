@@ -32,6 +32,8 @@ pub(crate) const DESKTOP_JSON_READ_LIMIT: usize = 6
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Applications {
+    /// The server's system; `None` until it is known.
+    pub host: Option<crate::connection::host::HostOs>,
     pub docker: bool,
     pub compose: bool,
     pub snap: bool,
@@ -663,9 +665,11 @@ pub fn discover(session: &RemoteSession) -> Result<Applications> {
     use crate::connection::host::HostOs;
 
     let darwin_command;
-    let command = match session.host_os()? {
+    let host = session.host_os()?;
+    let command = match host {
         HostOs::Windows => {
             return Ok(Applications {
+                host: Some(host),
                 docker: crate::software::docker::windows_available(session)?,
                 windows_profiles: Some(
                     crate::connection::local_shells::remote_windows_profiles(session)
@@ -694,7 +698,10 @@ pub fn discover(session: &RemoteSession) -> Result<Applications> {
         lines.next() == Some("ARCNIX_APPS_V1"),
         "Invalid application detection response"
     );
-    let mut apps = Applications::default();
+    let mut apps = Applications {
+        host: Some(host),
+        ..Default::default()
+    };
     for line in lines {
         let target = match line {
             "docker" => &mut apps.docker,

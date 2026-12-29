@@ -4,6 +4,7 @@ use crate::software::compose_apps;
 use crate::software::docker::{self, Container};
 use crate::software::packages::{Package, PackageManager as Manager};
 use crate::software::software_install::{self, Source};
+use crate::software::user_apps::{InstallScope, UserApp};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Category {
@@ -61,6 +62,9 @@ pub struct App {
     pub compose: Option<compose_apps::Kind>,
     /// Runs on this computer inside Arcnix and is never installed on the server.
     pub local: bool,
+    /// Installed for one account by means of its own, never by a package manager. What the account
+    /// has of it is for that application's own search to find out.
+    pub user_app: Option<UserApp>,
     /// Applications that are commonly used together with this one.
     pub related: &'static [&'static str],
     /// Set when a package copy and a snap copy can't run side by side: the
@@ -89,6 +93,16 @@ impl Native {
 }
 
 impl App {
+    pub fn scope(self) -> InstallScope {
+        if self.local {
+            InstallScope::Local
+        } else if self.user_app.is_some() {
+            InstallScope::Account
+        } else {
+            InstallScope::System
+        }
+    }
+
     pub fn package(self, manager: Manager) -> Option<&'static str> {
         let name = match manager {
             Manager::Apt => self.native.apt,
@@ -132,6 +146,7 @@ macro_rules! app {
             snap: $snap,
             compose: $compose,
             local: false,
+            user_app: None,
             related: &[],
             single: None,
         }
@@ -317,6 +332,24 @@ pub const APPS: &[App] = &[
         None,
         None
     ),
+    App {
+        user_app: Some(UserApp::Octoscode),
+        ..app!(
+            "octoscode",
+            listed = true,
+            "Octoscode",
+            "OC",
+            Development,
+            "purple",
+            "AI coding agent in the server's terminal",
+            "Read and change code · Run commands · Run tests",
+            "Octoscode is a coding agent with a terminal interface. It works in a project folder on the server: it reads and changes code, runs commands and runs tests, with the rights of the account you are signed in with. It is separate from Copilot, with its own AI provider, key, permissions and conversations.",
+            "https://github.com/octos-org/octoscode",
+            Native::same(""),
+            None,
+            None
+        )
+    },
     app!(
         "nodejs",
         listed = false,
@@ -792,6 +825,7 @@ mod tests {
                 "postgresql",
                 "pgadmin",
                 "git",
+                "octoscode",
                 "htop",
                 "certbot"
             ]
@@ -799,6 +833,7 @@ mod tests {
         for app in discoverable() {
             assert!(
                 app.local
+                    || app.user_app.is_some()
                     || app.snap.is_some()
                     || app.compose.is_some()
                     || app.package(Manager::Apt).is_some()
@@ -847,7 +882,7 @@ mod tests {
             for id in app.related {
                 assert!(get(id).is_some_and(|other| other.related.contains(&app.id)));
             }
-            if app.local {
+            if app.scope() != InstallScope::System {
                 assert!(app.snap.is_none() && app.compose.is_none());
             }
             for manager in [
@@ -859,7 +894,7 @@ mod tests {
                 Manager::Pacman,
             ] {
                 if let Some(name) = app.package(manager) {
-                    assert!(!app.local);
+                    assert_eq!(app.scope(), InstallScope::System);
                     assert_eq!(
                         for_package(Source::Native(manager), name).unwrap().id,
                         app.id

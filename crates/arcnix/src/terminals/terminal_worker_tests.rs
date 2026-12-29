@@ -353,10 +353,17 @@ fn octoscode_starts_with_an_empty_composer() -> anyhow::Result<()> {
     let pending = PendingConnection::open(&profile)?;
     let fingerprint = pending.fingerprint().to_owned();
     let remote = pending.authenticate(&secret, &fingerprint)?;
-    let left = "find \"$HOME\" -mindepth 1 -maxdepth 1 | sort";
+    // The home folder, and everything Arcnix keeps there.
+    let left =
+        r#"cd "$HOME" && { find . -mindepth 1 -maxdepth 1; find .arcnix 2>/dev/null; } | sort"#;
     let before = remote.exec(left)?.stdout;
-    // Also not .octoscode, which the first of these names covers.
-    ensure!(!before.contains("/.octos") && !before.contains("/.local"));
+    // Also not .octoscode, which the first of these names covers. Other Arcnix data may be there.
+    let store = ".arcnix/user-apps/octoscode";
+    ensure!(
+        ["./.octos", "./.local", store]
+            .iter()
+            .all(|name| !before.contains(name))
+    );
     let installation = octoscode::find(&remote)?.installation();
     let line = octoscode_install::stage(&remote, &installation.ok().context("not offered")?)?;
 
@@ -469,8 +476,17 @@ fn octoscode_starts_with_an_empty_composer() -> anyhow::Result<()> {
         }
         Ok(starts)
     })();
-    // Only what this test put there: neither folder was there before.
+    // Only what this test put there: the programs' folders were not there before. The records go by
+    // name, and of the folders for them those that were not there, if nothing else is in them.
     std::thread::sleep(Duration::from_millis(500));
+    let made: Vec<&str> = [store, ".arcnix/user-apps", ".arcnix"]
+        .into_iter()
+        .filter(|folder| !before.lines().any(|line| line == *folder))
+        .collect();
+    remote.exec(&format!(
+        "cd \"${{HOME:?}}\" && rm -f {store}/octoscode.json {store}/octos.json; rmdir {}",
+        made.join(" ")
+    ))?;
     remote.exec("pkill -u \"$(id -u)\" -x octoscode; rm -rf \"$HOME/.octos\" \"$HOME/.octoscode\" \"$HOME/.local/bin/octoscode\"; rmdir \"$HOME/.local/bin\" \"$HOME/.local\"")?;
     let after = remote.exec(left)?.stdout;
     let starts = result?;

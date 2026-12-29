@@ -1,6 +1,7 @@
 use arcnix_core::software::compose_apps;
 use arcnix_core::software::packages::{PackageAction, PackageManager};
 use arcnix_core::software::software_install::{self, Action as InstallAction, Source};
+use arcnix_core::software::user_apps::InstallScope;
 
 use crate::scripts_ui::Submission;
 use crate::*;
@@ -215,7 +216,9 @@ impl Ui {
     }
     /// Prefer sources other than `used`, which already provide an installation.
     pub(super) fn install_catalog_app_avoiding(&self, id: &'static str, used: &[InstallSource]) {
-        let Some(app) = arcnix_core::software::software_catalog::get(id) else {
+        let Some(app) = arcnix_core::software::software_catalog::get(id)
+            .filter(|app| app.scope() == InstallScope::System)
+        else {
             return;
         };
         self.state.revise(|s| {

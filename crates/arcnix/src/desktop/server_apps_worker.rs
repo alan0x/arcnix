@@ -182,6 +182,8 @@ pub enum Reply {
     Processes(Vec<arcnix_core::observability::processes::Process>),
     ShellHistory(Vec<String>),
     Octoscode(Box<arcnix_core::software::octoscode::Found>),
+    /// The server's system is none that Octoscode runs on.
+    OctoscodeUnsupported,
     /// The line that runs the installation script.
     OctoscodeInstaller(String),
     ProcessDetails(Box<arcnix_core::observability::process_actions::Details>),
@@ -328,7 +330,13 @@ pub fn handle(
             arcnix_core::desktop::device_info::DeviceInfo::read_remote(session)?,
         ),
         Action::Octoscode => {
-            Reply::Octoscode(Box::new(arcnix_core::software::octoscode::find(session)?))
+            use arcnix_core::connection::host::HostOs;
+            match session.host_os()? {
+                HostOs::Linux | HostOs::MacOs => {
+                    Reply::Octoscode(Box::new(arcnix_core::software::octoscode::find(session)?))
+                }
+                HostOs::Windows | HostOs::Unknown => Reply::OctoscodeUnsupported,
+            }
         }
         Action::OctoscodeInstaller(installation) => Reply::OctoscodeInstaller(
             arcnix_core::software::octoscode_install::stage(session, &installation)?,

@@ -63,6 +63,7 @@ impl SessionMut<'_> {
         *self.compose = Default::default();
         *self.install = Default::default();
         *self.octoscode = Default::default();
+        *self.octoscode_discovery = Default::default();
         if matches!(
             self.dialog,
             Some(

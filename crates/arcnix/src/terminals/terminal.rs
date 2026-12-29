@@ -1191,6 +1191,9 @@ fn handle_input(ui: &Ui, json: String) {
         _ => {}
     }
 }
+pub(crate) fn at_tab_limit(s: &State) -> bool {
+    s.terminal.session_count() >= terminal_worker::SESSION_LIMIT
+}
 pub(crate) fn tab_limit_message() -> String {
     i18n::translate("Terminal tab limit reached ({limit}). Close a tab to open another.")
         .replace("{limit}", &terminal_worker::SESSION_LIMIT.to_string())
@@ -1378,11 +1381,14 @@ pub(crate) fn header(ui: Ui, window: u32) -> impl Widget {
                 }))
                 .on_press(move || commands.toggle_terminal_commands())
         },
-        when(state.map(octoscode_ui::offered), move || {
+        when(state.map(octoscode_ui::shortcut), move || {
             let octoscode = octoscode.clone();
             icon_action("Octoscode", Icon::Code)
                 .class("icon-button terminal-octoscode")
-                .on_press(move || octoscode.open_octoscode())
+                .on_press(move || {
+                    let directory = octoscode.state.with(|s| s.terminal.current_directory());
+                    octoscode.open_octoscode(directory);
+                })
         }),
         sapid::button()
             .class("icon-button terminal-overflow")

@@ -1,11 +1,18 @@
-//! Opening Octoscode on the connected server (Octos M3a): what the server has, what Octoscode is
-//! and is not, and its command in a new terminal tab for the person to start.
+//! Octoscode on the connected server: what the account has of it, the dialog that reviews its
+//! installation or opens it, and its command in a new terminal tab for the person to start.
+//!
+//! What was found is a [`Discovery`]. It belongs to one connection, lives as long as it does, and
+//! is what App Center and the terminal go by. A [`View`] is one opening of the dialog: a folder, or
+//! a script under review. Neither outlives a disconnect, and an answer reaches only the connection
+//! that asked.
 //!
 //! Octoscode works on the server by itself. Nothing here gives it the copilot's rights or limits:
 //! the dialog says so before it opens, and says that its provider key is its own. Arcnix hands it a
 //! command line and nothing else.
+use arcnix_core::connection::host::HostOs;
 use arcnix_core::software::octoscode::{Backend, Found, Program};
 use arcnix_core::software::octoscode_install::{Installation, Refusal};
+use arcnix_core::software::user_apps::{self, Decision, Facts};
 
 use crate::i18n::desktop as i18n;
 use crate::i18n::desktop::btn;
@@ -25,7 +32,7 @@ const STAYS: &str = "Octoscode starts an Octos server in the background here. It
 
 const LOOKING: &str = "Looking for Octoscode on this server…";
 const CHECKING: &str = "Checking the versions…";
-const NOT_CHECKED: &str = "Arcnix has not run these programs. Check versions runs each of them once, with --version only.";
+pub(crate) const NOT_CHECKED: &str = "Arcnix has not run these programs. Check versions runs each of them once, with --version only, and compares the files Arcnix has a record for.";
 const NOT_FOUND: &str = "Octoscode was not found for this account. Arcnix looked where the account's login shell finds programs, and in the usual install folders.";
 const NO_BACKEND: &str = "The Octos server that Octoscode needs was not found. Octoscode would normally download it when it starts; Arcnix turns that off, so it will stop with an error unless its settings name another server.";
 const OLD_BACKEND: &str =
@@ -34,28 +41,152 @@ const START: &str =
     "Arcnix types this command into a new terminal tab. Press Enter there to start Octoscode.";
 
 const INSTALLS: &str = "Arcnix can install the missing programs for this account, in its home folder. They are fixed versions from the publisher's releases on GitHub, checked against the SHA-256 digests in the script. This server downloads up to 110 MB.";
-const INSTALL_LIMITS: &str = "The script needs no administrator access, starts no service, changes no shell profile and replaces nothing. It does not set up an AI provider key.";
-const INSTALL_START: &str = "Read the script first. Arcnix saves it as a private file in the home folder and types a line into a new terminal tab. The line checks that the file is still this script, then runs it. Press Enter there to install, then open this dialog again.";
+const INSTALL_LIMITS: &str = "The script needs no administrator access, starts no service, changes no shell profile and replaces no program and no file it does not know. It does not set up an AI provider key. It leaves a record of the files it installed in ~/.arcnix/user-apps/octoscode, so that Arcnix can tell them from others later.";
+const INSTALL_START: &str = "Read the script first. Arcnix saves it as a private file in the home folder and types a line into a new terminal tab. The line checks that the file is still this script, then runs it. Press Enter there to install, then choose Look again in App Center.";
 const NO_PLATFORM: &str = "Arcnix has no Octoscode installation for this system. Install it on the server as its publisher describes.";
 const NO_GLIBC: &str = "Arcnix cannot install the missing programs here: the published packages need a newer system, such as Ubuntu 24.04 or Debian 13.";
+pub(crate) const UNFINISHED: &str = "An installation is still running for this account, or was cut off. If none is running, remove the folder ~/.arcnix/user-apps/octoscode/lock on the server before installing again.";
+const RECORDS: &str = "The folder ~/.arcnix/user-apps/octoscode on this server holds something this version of Arcnix does not recognize, or is not a plain folder of this account. Arcnix leaves it as it is, and offers no installation until you have looked at it and moved it away.";
+const PLAN_CHANGED: &str =
+    "What this account has changed since the script was shown. Review the installation again.";
+const SAVED: &str = "The script is saved on the server, and nothing has run yet. Put in terminal types the line that runs it.";
 
+/// What this connection knows of Octoscode for its account.
+#[derive(Clone, Default)]
+pub(crate) struct Discovery {
+    /// The last answer, kept while a newer one is awaited.
+    found: Option<Found>,
+    pending: Option<u64>,
+    /// The pending request is a version check. It says nothing about where the programs are: only
+    /// a search does, and one that is asked for meanwhile takes the check's place.
+    checking: bool,
+    /// Why the last search failed. Only a search that succeeds clears it.
+    failed: String,
+    /// Why the last version check failed. What was found is still there.
+    check_error: String,
+    /// The line of an installation was typed into a terminal. Whether it ran is not known.
+    installing: bool,
+    /// Look once more when App Center shows again.
+    look_again: bool,
+    /// The server said that its system is none Octoscode runs on.
+    unsupported: bool,
+}
+
+impl Discovery {
+    pub(crate) fn found(&self) -> Option<&Found> {
+        self.found.as_ref()
+    }
+    pub(crate) fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
+    /// Whether a search is under way, not a version check.
+    fn searching(&self) -> bool {
+        self.pending.is_some() && !self.checking
+    }
+    pub(crate) fn installing(&self) -> bool {
+        self.installing
+    }
+    /// Why the last search or check failed.
+    pub(crate) fn error(&self) -> &str {
+        if self.failed.is_empty() {
+            &self.check_error
+        } else {
+            &self.failed
+        }
+    }
+    fn untouched(&self) -> bool {
+        self.found.is_none() && self.pending.is_none() && self.failed.is_empty()
+    }
+    /// Whether something was found and not run yet.
+    pub(crate) fn unchecked(&self) -> bool {
+        self.found.as_ref().is_some_and(|found| {
+            !found.checked && (found.octoscode.is_some() || found.octos.is_some())
+        })
+    }
+
+    /// Whether the versions can be checked now: only of what the last search found.
+    pub(crate) fn can_check(&self) -> bool {
+        self.pending.is_none() && self.failed.is_empty() && self.unchecked()
+    }
+
+    /// As after the line of an installation was typed.
+    #[cfg(test)]
+    pub(crate) fn wait_for_test(&mut self) {
+        self.installing = true;
+        self.look_again = true;
+    }
+    #[cfg(test)]
+    pub(crate) fn answer_for_test(&mut self, found: Found) {
+        *self = Self {
+            found: Some(found),
+            ..Self::default()
+        };
+    }
+}
+
+/// One opening of the dialog.
 #[derive(Clone, Default)]
 pub(crate) struct View {
-    pending: Option<u64>,
-    /// The pending request is a version check.
-    checking: bool,
-    found: Option<Found>,
     directory: String,
+    /// The folder the dialog was opened for. As long as it is not edited, it is used as it is.
+    given: Option<String>,
     /// The person asked to see the installation.
-    installing: bool,
+    review: bool,
+    /// The installation under review, as it was shown. It is the one that is saved.
+    plan: Option<Installation>,
+    /// The script is being saved.
+    saving: Option<u64>,
     /// The line that runs the saved script, until its tab is open.
     installer: Option<String>,
     error: String,
 }
 
-/// Only on a connected server: Octoscode on this computer needs no help from Arcnix.
+/// Whether the server's system is one Octoscode runs on; `None` until that is known. It is the
+/// connection's own answer: what App Center knows of the server's packages plays no part.
+fn supported(s: &State) -> Option<bool> {
+    let known = &s.octoscode_discovery;
+    if known.unsupported {
+        return Some(false);
+    }
+    if known.found.is_some() {
+        return Some(true);
+    }
+    let host = s.server_apps.applications.host;
+    host.or(s.metrics.remote_platform)
+        .map(|host| matches!(host, HostOs::Linux | HostOs::MacOs))
+}
+
+/// Whether this session has an account on a server at all: this computer needs no help from Arcnix.
+fn has_account(s: &State) -> bool {
+    AVAILABLE && s.connected && s.local_desktop.is_none()
+}
+
+/// Whether to look for it. On a system that is not known yet, looking finds that out.
+pub(crate) fn may_look(s: &State) -> bool {
+    has_account(s) && supported(s) != Some(false)
+}
+
+/// Whether to show it: on a system it runs on. While the system is not known it is not shown,
+/// unless looking failed, which is for the person to see and try again.
 pub(crate) fn offered(s: &State) -> bool {
-    AVAILABLE && on_server(s)
+    has_account(s) && supported(s).unwrap_or(!s.octoscode_discovery.failed.is_empty())
+}
+
+/// What to say and offer about Octoscode, wherever it is.
+pub(crate) fn decision(s: &State) -> Decision {
+    let known = &s.octoscode_discovery;
+    user_apps::decide(Facts {
+        found: known.found.as_ref(),
+        looking: known.pending.is_some(),
+        failed: !known.failed.is_empty(),
+        installing: known.installing,
+        terminal: s.terminal_available(),
+    })
+}
+
+/// Whether the terminal has a button for it: only once it was found.
+pub(crate) fn shortcut(s: &State) -> bool {
+    offered(s) && decision(s).shortcut
 }
 
 fn on_server(s: &State) -> bool {
@@ -66,22 +197,37 @@ fn showing(s: &State) -> bool {
     s.dialog == Some(Dialog::Octoscode)
 }
 
+fn idle(s: &State) -> bool {
+    on_server(s) && s.octoscode_discovery.pending.is_none() && s.octoscode.saving.is_none()
+}
+
+/// Whether the script under review may be saved or its line typed: not while, or after, a search
+/// that did not confirm what it is for.
+fn confirmed(s: &State) -> bool {
+    idle(s) && s.octoscode_discovery.failed.is_empty()
+}
+
 /// The command to open it, or `None` while there is nothing to open.
 fn command(s: &State) -> Option<String> {
-    let found = s.octoscode.found.as_ref()?;
-    if found.backend() == Backend::Old {
+    let decision = decision(s);
+    if decision.action != user_apps::Action::Open && !decision.open_anyway {
         return None;
     }
-    found.command().ok()
+    s.octoscode_discovery.found.as_ref()?.command().ok()
 }
 
 /// The folder to start in; `Err` when what was typed is not one.
 fn directory(s: &State) -> Result<Option<String>, &'static str> {
-    let typed = s.octoscode.directory.trim();
-    if typed.is_empty() {
+    let view = &s.octoscode;
+    let folder = if view.given.as_ref() == Some(&view.directory) {
+        &view.directory
+    } else {
+        view.directory.trim()
+    };
+    if folder.is_empty() {
         Ok(None)
-    } else if terminal::directory_supported(typed) {
-        Ok(Some(typed.to_owned()))
+    } else if terminal::directory_supported(folder) {
+        Ok(Some(folder.to_owned()))
     } else {
         Err("Enter the folder's full path, starting with /")
     }
@@ -89,33 +235,47 @@ fn directory(s: &State) -> Result<Option<String>, &'static str> {
 
 /// Whether the dialog offers to open it: not while an installation is reviewed.
 fn opens(s: &State) -> bool {
-    !s.octoscode.installing && command(s).is_some()
+    !s.octoscode.review && command(s).is_some()
 }
 
 fn ready(s: &State) -> bool {
-    on_server(s) && s.octoscode.pending.is_none() && opens(s)
+    idle(s) && opens(s)
 }
 
-/// The installation shown for review.
-fn installation(s: &State) -> Option<Installation> {
-    if !s.octoscode.installing {
-        return None;
-    }
-    s.octoscode.found.as_ref()?.installation().ok()
-}
-
+/// Whether the dialog, opened for something else, offers the installation too.
 fn installable(s: &State) -> bool {
-    let found = s.octoscode.found.as_ref();
-    !s.octoscode.installing && found.is_some_and(|found| found.installation().is_ok())
+    let found = s.octoscode_discovery.found.as_ref();
+    s.octoscode.plan.is_none()
+        && s.octoscode_discovery.failed.is_empty()
+        && found.is_some_and(|found| found.installation().is_ok())
 }
 
 /// Why nothing can be installed here, when something is missing.
-fn refusal(s: &State) -> Option<&'static str> {
-    match s.octoscode.found.as_ref()?.installation() {
+pub(crate) fn refusal(s: &State) -> Option<&'static str> {
+    match s.octoscode_discovery.found.as_ref()?.installation() {
         Err(Refusal::Platform) => Some(NO_PLATFORM),
         Err(Refusal::Glibc) => Some(NO_GLIBC),
+        // Said by `problem`, or here when Octoscode itself is missing too.
+        Err(Refusal::OldOctos) => Some(OLD_BACKEND),
+        Err(Refusal::Unfinished) => Some(UNFINISHED),
+        Err(Refusal::Records) => Some(RECORDS),
         Err(Refusal::Nothing) | Ok(_) => None,
     }
+}
+
+/// The account, as the server names it, and the server, as the person does.
+pub(crate) fn account(s: &State) -> String {
+    let Some(profile) = selected_profile(s) else {
+        return String::new();
+    };
+    let name = s
+        .octoscode_discovery
+        .found
+        .as_ref()
+        .map(|found| &*found.account)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(&profile.username);
+    format!("{name} @ {}", profile.name)
 }
 
 fn describe(name: &str, program: &Program) -> String {
@@ -125,16 +285,9 @@ fn describe(name: &str, program: &Program) -> String {
     }
 }
 
-/// Whether something was found and not run yet.
-fn unchecked(s: &State) -> bool {
-    let found = s.octoscode.found.as_ref();
-    found
-        .is_some_and(|found| !found.checked && (found.octoscode.is_some() || found.octos.is_some()))
-}
-
 /// What the account can do, as the server said it.
-fn rights(s: &State) -> &'static str {
-    match s.octoscode.found.as_ref().map(|found| found.root) {
+pub(crate) fn rights(s: &State) -> &'static str {
+    match s.octoscode_discovery.found.as_ref().map(|found| found.root) {
         Some(Some(true)) => RUNS_AS_ROOT,
         Some(None) => RUNS_UNKNOWN,
         Some(Some(false)) | None => RUNS,
@@ -142,8 +295,8 @@ fn rights(s: &State) -> &'static str {
 }
 
 /// What stands in the way, or may.
-fn problem(s: &State) -> Option<&'static str> {
-    let found = s.octoscode.found.as_ref()?;
+pub(crate) fn problem(s: &State) -> Option<&'static str> {
+    let found = s.octoscode_discovery.found.as_ref()?;
     if found.octoscode.is_none() {
         return Some(NOT_FOUND);
     }
@@ -155,46 +308,92 @@ fn problem(s: &State) -> Option<&'static str> {
 }
 
 impl Ui {
-    pub(crate) fn open_octoscode(&self) {
-        let opened = self.state.revise(|s| {
-            if !on_server(s) || s.dialog.is_some() {
+    /// Looks for Octoscode where it matters, once for each connection: when App Center or a
+    /// terminal is in front. After an installation was typed, App Center looks once more.
+    pub(crate) fn octoscode_enter(&self) {
+        let look = self.state.revise(|s| {
+            if !may_look(s) || !navigation::workspace_visible(s) {
                 return false;
             }
-            s.octoscode = View {
-                directory: s.terminal.current_directory().unwrap_or_default(),
-                ..View::default()
-            };
-            true
+            let page = s.workspace_page.base();
+            let known = &mut s.octoscode_discovery;
+            match page {
+                WorkspacePage::AppCenter => {
+                    known.untouched() || !known.searching() && std::mem::take(&mut known.look_again)
+                }
+                WorkspacePage::Terminal => {
+                    known.look_again |= known.installing;
+                    known.untouched()
+                }
+                _ => false,
+            }
         });
-        if opened {
-            self.open_dialog(Dialog::Octoscode);
+        if look {
             self.find_octoscode();
         }
     }
 
-    fn find_octoscode(&self) {
-        if !self
-            .state
-            .with(|s| on_server(s) && s.octoscode.pending.is_none())
-        {
+    /// Opens the dialog that starts it, in `directory` or the home folder.
+    pub(crate) fn open_octoscode(&self, directory: Option<String>) {
+        self.show_octoscode(View {
+            directory: directory.clone().unwrap_or_default(),
+            given: directory,
+            ..View::default()
+        });
+    }
+
+    /// Opens the same dialog to read the script that installs what is missing.
+    pub(crate) fn review_octoscode_installation(&self) {
+        self.show_octoscode(View {
+            review: true,
+            ..View::default()
+        });
+    }
+
+    fn show_octoscode(&self, view: View) {
+        let opened = self.state.revise(|s| {
+            if !on_server(s) || s.dialog.is_some() {
+                return false;
+            }
+            s.octoscode = view;
+            true
+        });
+        if opened {
+            self.open_dialog(Dialog::Octoscode);
+            // What is shown was true a while ago. Nothing starts before this answer.
+            self.find_octoscode();
+        }
+    }
+
+    /// One search at a time: whoever asks meanwhile gets the same answer. A version check is no
+    /// answer to that, so the search takes its place, and what the check says later is dropped.
+    pub(crate) fn find_octoscode(&self) {
+        if !self.state.with(|s| {
+            s.connected
+                && s.local_desktop.is_none()
+                && supported(s) != Some(false)
+                && !s.octoscode_discovery.searching()
+        }) {
             return;
         }
         let result = self.submit_worker(Action::ServerApps(AppAction::Octoscode));
         self.state.revise(|s| {
-            let view = &mut s.octoscode;
-            view.found = None;
-            view.installing = false;
-            view.checking = false;
-            view.pending = result.ok();
-            view.error = result.err().map_or("", |(_, message)| message).into();
+            let known = &mut s.octoscode_discovery;
+            known.checking = false;
+            known.check_error.clear();
+            known.pending = result.as_ref().ok().copied();
+            if let Err((_, message)) = result {
+                known.failed = message.into();
+            }
         });
     }
 
-    /// Runs `--version` of the programs that are shown. Only the person asks for it.
-    fn check_octoscode(&self) {
+    /// Runs `--version` of the programs the last search found. Only the person asks for it.
+    pub(crate) fn check_octoscode(&self) {
         let found = self.state.with(|s| {
-            (showing(s) && on_server(s) && s.octoscode.pending.is_none() && unchecked(s))
-                .then(|| s.octoscode.found.clone())
+            let known = &s.octoscode_discovery;
+            (s.connected && known.can_check())
+                .then(|| known.found.clone())
                 .flatten()
         });
         let Some(found) = found else {
@@ -203,10 +402,18 @@ impl Ui {
         let action = AppAction::OctoscodeVersions(Box::new(found));
         let result = self.submit_worker(Action::ServerApps(action));
         self.state.revise(|s| {
-            let view = &mut s.octoscode;
-            view.pending = result.ok();
-            view.checking = true;
-            view.error = result.err().map_or("", |(_, message)| message).into();
+            let known = &mut s.octoscode_discovery;
+            known.checking = true;
+            known.pending = result.ok();
+            known.check_error = result.err().map_or("", |(_, message)| message).into();
+        });
+    }
+
+    /// Stops waiting for an installation. What may be running in a terminal goes on.
+    pub(crate) fn forget_octoscode_installation(&self) {
+        self.state.revise(|s| {
+            s.octoscode_discovery.installing = false;
+            s.octoscode_discovery.look_again = false;
         });
     }
 
@@ -229,13 +436,26 @@ impl Ui {
         }
     }
 
-    /// Saves the script that is shown, and nothing else. It is the one on the screen: what the
-    /// server answered cannot change in between without closing the review.
+    /// Saves the script that is shown, and nothing else, or types its line if it is saved already.
     fn save_octoscode_installer(&self) {
-        let installation = self.state.with(|s| {
-            (showing(s) && on_server(s) && s.octoscode.pending.is_none())
-                .then(|| installation(s))
-                .flatten()
+        if self
+            .state
+            .with(|s| confirmed(s) && s.octoscode.installer.is_some())
+        {
+            self.show_octoscode_installer();
+            return;
+        }
+        let installation = self.state.revise(|s| {
+            if !showing(s) || !confirmed(s) || s.octoscode.installer.is_some() {
+                return None;
+            }
+            // Without room for its tab, nothing is written on the server.
+            if terminal::at_tab_limit(s) {
+                s.dialog_error = terminal::tab_limit_message();
+                return None;
+            }
+            s.dialog_error.clear();
+            s.octoscode.plan.clone()
         });
         let Some(installation) = installation else {
             return;
@@ -244,49 +464,131 @@ impl Ui {
         let result = self.submit_worker(Action::ServerApps(action));
         self.state.revise(|s| {
             let view = &mut s.octoscode;
-            view.checking = false;
-            view.pending = result.ok();
+            view.saving = result.ok();
             view.error = result.err().map_or("", |(_, message)| message).into();
         });
     }
 
-    /// Types the line that runs the saved script into a new tab. Only the person starts it.
+    /// Types the line that runs the saved script into a new tab. Only the person starts it. If the
+    /// tab can't be opened, the line waits for another try in the dialog.
     pub(crate) fn show_octoscode_installer(&self) {
-        let line = self.state.revise(|s| {
-            let line = s.octoscode.installer.take();
+        let line = self.state.with(|s| {
+            let line = s.octoscode.installer.clone();
             line.filter(|_| showing(s) && on_server(s))
         });
-        if let Some(line) = line {
-            self.terminal_with_command(line);
-        }
+        let Some(line) = line else {
+            return;
+        };
+        self.terminal_with_command(line);
+        self.state.revise(|s| {
+            if !showing(s) {
+                s.octoscode = View::default();
+                s.octoscode_discovery.installing = true;
+                s.octoscode_discovery.look_again = true;
+            }
+        });
     }
 }
 
-/// Takes the reply this server's dialog waits for, and says whether the installer is ready to be
-/// shown; other replies are handed back.
+/// Takes the replies this session asked for, and says whether the installer is ready to be shown;
+/// other replies are handed back. The session may not be the one in front.
 pub(crate) fn apply(
     session: &mut SessionMut<'_>,
     serial: u64,
     result: std::result::Result<Reply, String>,
 ) -> std::result::Result<bool, Box<std::result::Result<Reply, String>>> {
-    if session.octoscode.pending != Some(serial) {
+    let shown = *session.dialog == Some(Dialog::Octoscode);
+    let known = &mut *session.octoscode_discovery;
+    let view = &mut *session.octoscode;
+    if view.saving == Some(serial) {
+        view.saving = None;
+        if !shown {
+            // Closed meanwhile: nothing is typed, now or later.
+            *view = View::default();
+            return Ok(false);
+        }
+        match result {
+            Ok(Reply::OctoscodeInstaller(line)) => {
+                view.installer = Some(line);
+                return Ok(true);
+            }
+            Ok(_) => view.error = "Invalid Octoscode response".into(),
+            Err(error) => view.error = error,
+        }
+        return Ok(false);
+    }
+    if known.pending != Some(serial) {
         return match result {
-            Ok(Reply::Octoscode(_) | Reply::OctoscodeInstaller(_)) => Ok(false),
+            Ok(
+                Reply::Octoscode(_) | Reply::OctoscodeInstaller(_) | Reply::OctoscodeUnsupported,
+            ) => Ok(false),
             other => Err(Box::new(other)),
         };
     }
-    let view = &mut *session.octoscode;
-    view.pending = None;
-    match result {
-        Ok(Reply::Octoscode(found)) => view.found = Some(*found),
-        Ok(Reply::OctoscodeInstaller(line)) => {
-            view.installer = Some(line);
-            return Ok(true);
+    known.pending = None;
+    if std::mem::take(&mut known.checking) {
+        // It leaves the search as it was, and what that found can be opened if the check failed.
+        let checked = match (result, &known.found) {
+            (Ok(Reply::Octoscode(check)), Some(found)) => found
+                .with_check(&check)
+                .ok_or_else(|| "Invalid Octoscode response".into()),
+            (Ok(_), _) => Err("Invalid Octoscode response".into()),
+            (Err(error), _) => Err(error),
+        };
+        match checked {
+            Ok(found) => {
+                known.found = Some(found);
+                review(known, view);
+            }
+            Err(error) => known.check_error = error,
         }
-        Ok(_) => view.error = "Invalid Octoscode response".into(),
-        Err(error) => view.error = error,
+        return Ok(false);
     }
+    known.failed = match result {
+        Ok(Reply::Octoscode(found)) => {
+            let found = found.after(known.found.as_ref());
+            if found.octoscode.is_some() && found.octos.is_some() {
+                known.installing = false;
+                known.look_again = false;
+            }
+            known.failed.clear();
+            known.found = Some(found);
+            review(known, view);
+            return Ok(false);
+        }
+        Ok(Reply::OctoscodeUnsupported) => {
+            *known = Discovery {
+                unsupported: true,
+                ..Discovery::default()
+            };
+            return Ok(false);
+        }
+        Ok(_) => "Invalid Octoscode response".into(),
+        Err(error) => error,
+    };
     Ok(false)
+}
+
+/// Keeps the review to what was found last: the script that is shown is never one for something
+/// else.
+fn review(known: &Discovery, view: &mut View) {
+    if !view.review {
+        return;
+    }
+    let now = known
+        .found
+        .as_ref()
+        .and_then(|found| found.installation().ok());
+    match &view.plan {
+        None => view.plan = now,
+        Some(plan) if Some(plan) != now.as_ref() => {
+            *view = View {
+                error: PLAN_CHANGED.into(),
+                ..View::default()
+            };
+        }
+        Some(_) => {}
+    }
 }
 
 pub(crate) fn dialog(ui: Ui) -> impl Widget {
@@ -294,6 +596,15 @@ pub(crate) fn dialog(ui: Ui) -> impl Widget {
     when(state.map(showing), move || {
         modal(ui.clone(), "Octoscode", body(&ui), buttons(&ui))
     })
+}
+
+/// What the pending request does.
+pub(crate) fn progress(s: &State) -> &'static str {
+    if s.octoscode_discovery.checking {
+        CHECKING
+    } else {
+        LOOKING
+    }
 }
 
 fn body(ui: &Ui) -> impl Widget + use<> {
@@ -308,32 +619,34 @@ fn body(ui: &Ui) -> impl Widget + use<> {
         })
     };
     col().class("form-stack octoscode").fill((
-        text()
-            .class("section-title")
-            .content(state.map(|s| match selected_profile(s) {
-                Some(profile) => format!("{} @ {}", profile.username, profile.name),
-                None => String::new(),
-            })),
-        when(state.map(|s| s.octoscode.pending.is_some()), move || {
-            text().class("subtle").content(i18n::bind(state.map(|s| {
-                let checking = s.octoscode.checking;
-                (if checking { CHECKING } else { LOOKING }).to_owned()
-            })))
+        text().class("section-title").content(state.map(account)),
+        when(state.map(|s| s.octoscode_discovery.busy()), move || {
+            text()
+                .class("subtle")
+                .content(i18n::bind(state.map(|s| progress(s).to_owned())))
         }),
+        when(
+            state.map(|s| !s.octoscode_discovery.error().is_empty()),
+            move || {
+                text().class("error").content(i18n::bind(
+                    state.map(|s| s.octoscode_discovery.error().to_owned()),
+                ))
+            },
+        ),
         when(state.map(|s| !s.octoscode.error.is_empty()), move || {
             text()
                 .class("error")
                 .content(i18n::bind(state.map(|s| s.octoscode.error.clone())))
         }),
         line(|s| {
-            let program = s.octoscode.found.as_ref()?.octoscode.as_ref()?;
+            let program = s.octoscode_discovery.found.as_ref()?.octoscode.as_ref()?;
             Some(describe("Octoscode", program))
         }),
         line(|s| {
-            let program = s.octoscode.found.as_ref()?.octos.as_ref()?;
+            let program = s.octoscode_discovery.found.as_ref()?.octos.as_ref()?;
             Some(describe("Octos", program))
         }),
-        when(state.map(unchecked), || {
+        when(state.map(|s| s.octoscode_discovery.unchecked()), || {
             text().class("hint").content(i18n::bind(NOT_CHECKED))
         }),
         when(state.map(|s| problem(s).is_some()), move || {
@@ -352,7 +665,7 @@ fn body(ui: &Ui) -> impl Widget + use<> {
                 state.map(|s| refusal(s).unwrap_or_default().to_owned()),
             ))
         }),
-        when(state.map(|s| installation(s).is_some()), move || {
+        when(state.map(|s| s.octoscode.plan.is_some()), move || {
             col().class("form-stack").fill((
                 text().content(i18n::bind(INSTALLS)),
                 text().content(i18n::bind(INSTALL_LIMITS)),
@@ -360,11 +673,13 @@ fn body(ui: &Ui) -> impl Widget + use<> {
                     .class("fingerprint octoscode-script")
                     .selectable(true)
                     .content(state.map(|s| {
-                        installation(s)
-                            .map(|shown| shown.script)
-                            .unwrap_or_default()
+                        let plan = s.octoscode.plan.as_ref();
+                        plan.map(|plan| plan.script.clone()).unwrap_or_default()
                     })),
-                text().class("hint").content(i18n::bind(INSTALL_START)),
+                text().class("hint").content(i18n::bind(state.map(|s| {
+                    let saved = s.octoscode.installer.is_some();
+                    (if saved { SAVED } else { INSTALL_START }).to_owned()
+                }))),
             ))
         }),
         when(state.map(opens), move || {
@@ -392,26 +707,33 @@ fn buttons(ui: &Ui) -> impl IntoChildren + use<> {
     (
         when(state.map(installable), move || {
             btn("Review installation", move || {
-                state.revise(|s| s.octoscode.installing = true);
+                state.revise(|s| {
+                    s.octoscode.review = true;
+                    s.octoscode.error.clear();
+                    review(&s.octoscode_discovery, &mut s.octoscode);
+                });
             })
+            .enabled(state.map(idle))
         }),
-        when(state.map(unchecked), move || {
-            let check = check.clone();
-            btn("Check versions", move || check.check_octoscode())
-                .enabled(state.map(|s| on_server(s) && s.octoscode.pending.is_none()))
-        }),
-        btn("Look again", move || again.find_octoscode())
-            .enabled(state.map(|s| on_server(s) && s.octoscode.pending.is_none())),
+        when(
+            state.map(|s| s.octoscode_discovery.unchecked()),
+            move || {
+                let check = check.clone();
+                btn("Check versions", move || check.check_octoscode())
+                    .enabled(state.map(|s| idle(s) && s.octoscode_discovery.can_check()))
+            },
+        ),
+        btn("Look again", move || again.find_octoscode()).enabled(state.map(idle)),
         btn("Cancel", move || cancel.close_dialog()),
-        when(state.map(|s| installation(s).is_some()), move || {
+        when(state.map(|s| s.octoscode.plan.is_some()), move || {
             let install = install.clone();
             btn("Put in terminal", move || {
                 install.save_octoscode_installer()
             })
             .class("button primary")
-            .enabled(state.map(|s| on_server(s) && s.octoscode.pending.is_none()))
+            .enabled(state.map(confirmed))
         }),
-        when(state.map(|s| !s.octoscode.installing), move || {
+        when(state.map(|s| !s.octoscode.review), move || {
             let start = start.clone();
             btn("Open in terminal", move || start.start_octoscode())
                 .class("button primary")
@@ -426,17 +748,23 @@ mod tests {
 
     use super::*;
     use crate::automation::copilot_panel::tests::Bench;
+    use crate::session_routing::Target;
 
     fn program(path: &str, version: &str) -> Option<Program> {
         Some(Program {
             path: path.into(),
             version: version.parse().ok(),
+            owner: Default::default(),
         })
     }
 
     fn installed() -> Found {
         Found {
             root: Some(false),
+            account: "arcnix".into(),
+            home: "/home/arcnix".into(),
+            unfinished: false,
+            blocked: false,
             system: "Linux".into(),
             machine: "x86_64".into(),
             glibc: Some((2, 39)),
@@ -451,18 +779,40 @@ mod tests {
         let bench = Bench::new();
         // Without the modal around it: the test renderer has no focus to trap.
         bench.mount(col().fill((body(&bench.ui), row().fill(buttons(&bench.ui)))));
-        bench.ui.open_octoscode();
+        bench.ui.open_octoscode(None);
         answer(&bench, Ok(found));
         bench
     }
 
     fn answer(bench: &Bench, found: Result<Found, String>) {
         bench.ui.state.revise(|s| {
-            s.octoscode.error.clear();
-            s.octoscode.pending = Some(7);
+            s.octoscode_discovery.pending = Some(7);
             let reply = found.map(|found| Reply::Octoscode(Box::new(found)));
             assert!(matches!(apply(&mut s.session_mut(), 7, reply), Ok(false)));
         });
+    }
+
+    /// A worker that takes requests and never answers, as long as this is kept.
+    fn worker(bench: &Bench) -> impl Fn() -> usize + use<> {
+        let (requests, kept) = crate::worker::request_channel();
+        bench.ui.state.revise(|s| s.worker = Some((1, requests)));
+        // How many of them were about Octoscode, since the last time.
+        move || {
+            let about = |action: &Action| {
+                matches!(
+                    action,
+                    Action::ServerApps(
+                        AppAction::Octoscode
+                            | AppAction::OctoscodeVersions(_)
+                            | AppAction::OctoscodeInstaller(_)
+                    )
+                )
+            };
+            let requests = kept.try_iter();
+            requests
+                .filter(|(request, _)| about(&request.action))
+                .count()
+        }
     }
 
     fn has(bench: &Bench, text: &str) -> bool {
@@ -546,9 +896,11 @@ mod tests {
             );
             assert!(has(&bench, said));
         }
-        bench.ui.state.revise(|s| s.octoscode.found = None);
+        // A failed search says nothing about what is there, and nothing is opened on old news.
         answer(&bench, Err("Connection lost".into()));
         assert!(has(&bench, "Connection lost") && !bench.offers("Open in terminal"));
+        answer(&bench, Ok(installed()));
+        assert!(!has(&bench, "Connection lost") && bench.offers("Open in terminal"));
     }
 
     /// What was found is shown without being run. Its versions are read once the person asks, and
@@ -564,10 +916,17 @@ mod tests {
         let state = bench.ui.state;
         assert!(has(&bench, "Octoscode · /home/arcnix/.cargo/bin/octoscode"));
         assert!(has(&bench, NOT_CHECKED) && bench.offers("Open in terminal"));
-        state.with(|s| assert!(s.octoscode.pending.is_none(), "nothing asks by itself"));
+        state.with(|s| assert!(!s.octoscode_discovery.busy(), "nothing asks by itself"));
 
         bench.press("Check versions");
-        state.with(|s| assert!(s.octoscode.checking && s.octoscode.found.is_some()));
+        state.with(|s| {
+            let known = &s.octoscode_discovery;
+            assert!(known.checking && known.found.is_some());
+        });
+        // A check that fails takes nothing away from what was found.
+        answer(&bench, Err("Timed out".into()));
+        assert!(has(&bench, "Timed out") && bench.offers("Open in terminal"));
+        bench.press("Check versions");
         answer(&bench, Ok(installed()));
         assert!(!has(&bench, NOT_CHECKED) && !bench.offers("Check versions"));
         assert!(has(
@@ -575,7 +934,7 @@ mod tests {
             "Octoscode 0.3.1 · /home/arcnix/.cargo/bin/octoscode"
         ));
         bench.press("Look again");
-        state.with(|s| assert!(!s.octoscode.checking));
+        state.with(|s| assert!(!s.octoscode_discovery.checking));
     }
 
     /// Only for a connected server, for the search the dialog last asked for, and without anything
@@ -615,7 +974,7 @@ mod tests {
         let state = bench.ui.state;
         assert!(!bench.offers("Put in terminal"));
         bench.ui.save_octoscode_installer();
-        state.with(|s| assert!(s.octoscode.pending.is_none(), "nothing unread is saved"));
+        state.with(|s| assert!(s.octoscode.saving.is_none(), "nothing unread is saved"));
 
         bench.press("Review installation");
         let script = missing.installation().unwrap().script;
@@ -627,9 +986,10 @@ mod tests {
         let line = "sh '/home/arcnix/.arcnix-octoscode.x'";
         let ready = |line: &str| {
             state.revise(|s| {
-                s.octoscode.pending = Some(8);
+                s.octoscode.saving = Some(8);
                 let reply = Ok(Reply::OctoscodeInstaller(line.into()));
-                assert!(matches!(apply(&mut s.session_mut(), 8, reply), Ok(true)));
+                let ready = apply(&mut s.session_mut(), 8, reply).ok().unwrap();
+                assert_eq!(ready, showing(s));
             });
             bench.ui.show_octoscode_installer();
         };
@@ -637,6 +997,9 @@ mod tests {
         state.with(|s| {
             assert!(!showing(s));
             assert_eq!(s.terminal.staged(), (line, None, false));
+            // Typed is not installed: only another search can say so.
+            assert!(s.octoscode_discovery.installing);
+            assert!(!decision(s).status.installed());
         });
         // One that arrives after the dialog was closed opens nothing.
         ready("sh '/home/arcnix/.arcnix-octoscode.y'");
@@ -674,9 +1037,307 @@ mod tests {
         );
         bench.press("Review installation");
         assert!(bench.offers("Put in terminal"));
-        bench.ui.state.revise(|s| s.octoscode.pending = None);
+        let _worker = worker(&bench);
         bench.press("Look again");
-        assert!(!bench.offers("Put in terminal"));
+        assert!(!bench.offers("Put in terminal"), "not while it is awaited");
+        answer(&bench, Err("Connection lost".into()));
+        assert!(!bench.offers("Put in terminal") && bench.offers("Look again"));
+        answer(
+            &bench,
+            Ok(Found {
+                octos: None,
+                ..installed()
+            }),
+        );
+        assert!(bench.offers("Put in terminal"), "still the same script");
+        answer(&bench, Ok(installed()));
+        assert!(!bench.offers("Put in terminal") && has(&bench, PLAN_CHANGED));
+    }
+
+    fn missing() -> Found {
+        Found {
+            octoscode: None,
+            octos: None,
+            ..installed()
+        }
+    }
+
+    /// The other account of the same server, in front. `server-1` stays connected behind it.
+    fn switch_away(bench: &Bench) {
+        bench.ui.state.revise(|s| {
+            let mut other = ServerSession::new(String::new());
+            other.selected = Some("server-2".into());
+            other.connected = true;
+            s.swap_session(&mut other);
+            s.parked.insert(other.selected.clone(), other);
+        });
+    }
+
+    fn switch_back(bench: &Bench) {
+        bench.ui.state.revise(|s| {
+            let mut first = s.parked.remove(&Some("server-1".into())).unwrap();
+            s.swap_session(&mut first);
+            s.parked.insert(first.selected.clone(), first);
+        });
+    }
+
+    /// Two accounts of one server: neither sees what the other has, and what was prepared for one
+    /// is typed there or nowhere, and only when the person asks for it again.
+    #[test]
+    fn nothing_prepared_for_one_account_reaches_another() {
+        let bench = Bench::new();
+        bench.mount(col().fill((body(&bench.ui), row().fill(buttons(&bench.ui)))));
+        let state = bench.ui.state;
+        bench.ui.review_octoscode_installation();
+        answer(&bench, Ok(missing()));
+        state.revise(|s| s.octoscode.saving = Some(8));
+        let first = Some("server-1".to_owned());
+        let reply = |target: Target, serial, reply| {
+            bench
+                .ui
+                .session_server_app_reply(&target, &first, serial, Ok(reply));
+        };
+
+        switch_away(&bench);
+        state.with(|s| {
+            assert!(s.octoscode_discovery.found.is_none(), "not the other's");
+            assert!(!shortcut(s) && !showing(s));
+        });
+        // The one in front is reviewing its own.
+        bench.ui.review_octoscode_installation();
+        state.revise(|s| s.octoscode.installer = Some("sh '/home/other/own'".into()));
+        let line = "sh '/home/arcnix/.arcnix-octoscode.x'";
+        reply(Target::Parked, 8, Reply::OctoscodeInstaller(line.into()));
+        // The same answer again, and one nobody asked for.
+        reply(Target::Parked, 8, Reply::OctoscodeInstaller("twice".into()));
+        reply(Target::Parked, 9, Reply::Octoscode(Box::new(installed())));
+        state.with(|s| {
+            assert_eq!(s.terminal.session_count(), 0, "nothing is typed here");
+            assert!(showing(s) && s.octoscode_discovery.found.is_none());
+            let parked = &s.parked[&first];
+            assert_eq!(parked.terminal.session_count(), 0, "nor there by itself");
+            assert_eq!(parked.octoscode.installer.as_deref(), Some(line));
+            assert_eq!(parked.octoscode_discovery.found, Some(missing()));
+        });
+
+        switch_back(&bench);
+        state.with(|s| assert_eq!(s.terminal.session_count(), 0));
+        assert!(has(&bench, SAVED));
+        bench.press("Put in terminal");
+        state.with(|s| assert_eq!(s.terminal.staged(), (line, None, false)));
+    }
+
+    /// Closing the dialog keeps what was found, and forgets what it prepared. A disconnect ends
+    /// both, and answers from before it are for nobody.
+    #[test]
+    fn what_was_found_lasts_as_long_as_the_connection() {
+        let bench = bench(installed());
+        let state = bench.ui.state;
+        bench.ui.close_dialog();
+        state.with(|s| assert!(s.octoscode_discovery.found.is_some()));
+
+        answer(&bench, Ok(missing()));
+        bench.ui.review_octoscode_installation();
+        answer(&bench, Ok(missing()));
+        state.revise(|s| s.octoscode.saving = Some(8));
+        bench.ui.close_dialog();
+        let line = || Ok(Reply::OctoscodeInstaller("sh '/home/arcnix/x'".into()));
+        state.revise(|s| {
+            assert!(matches!(apply(&mut s.session_mut(), 8, line()), Ok(false)));
+            assert!(s.octoscode.installer.is_none(), "closed meanwhile");
+            s.octoscode.saving = Some(9);
+            s.octoscode_discovery.pending = Some(10);
+            s.octoscode_discovery.installing = true;
+            s.session_mut().reset_connection_apps();
+            assert!(matches!(apply(&mut s.session_mut(), 9, line()), Ok(false)));
+            let found = Ok(Reply::Octoscode(Box::new(installed())));
+            assert!(matches!(apply(&mut s.session_mut(), 10, found), Ok(false)));
+            assert!(s.octoscode_discovery.untouched() && !s.octoscode_discovery.installing);
+            assert!(s.octoscode.installer.is_none());
+        });
+    }
+
+    /// With every tab taken, nothing is written on the server and no tab gets the line. One that
+    /// was saved already waits.
+    #[test]
+    fn without_room_for_a_tab_nothing_is_saved_or_typed() {
+        let bench = Bench::new();
+        bench.mount(col().fill((body(&bench.ui), row().fill(buttons(&bench.ui)))));
+        let state = bench.ui.state;
+        bench.ui.review_octoscode_installation();
+        answer(&bench, Ok(missing()));
+        let tabs = crate::terminal_worker::SESSION_LIMIT as u64;
+        state.revise(|s| (1..=tabs).for_each(|id| s.terminal.add_tab_for_test(id, false)));
+        bench.press("Put in terminal");
+        state.with(|s| {
+            assert!(s.octoscode.saving.is_none() && !s.dialog_error.is_empty());
+        });
+        state.revise(|s| s.octoscode.installer = Some("sh '/home/arcnix/x'".into()));
+        bench.press("Put in terminal");
+        state.with(|s| {
+            assert!(showing(s) && s.octoscode.installer.is_some());
+            assert_eq!(s.terminal.session_count() as u64, tabs);
+            assert_eq!(s.terminal.staged().0, "");
+            assert!(!s.octoscode_discovery.installing);
+        });
+    }
+
+    /// The folder it was opened for is used exactly; one that is typed is cleaned up.
+    #[test]
+    fn the_given_folder_is_not_rewritten() {
+        let bench = Bench::new();
+        bench.mount(col().fill((body(&bench.ui), row().fill(buttons(&bench.ui)))));
+        let folder = "/srv/商城 it's ";
+        bench.ui.open_octoscode(Some(folder.into()));
+        answer(&bench, Ok(installed()));
+        bench.press("Open in terminal");
+        let state = bench.ui.state;
+        state.with(|s| assert_eq!(s.terminal.staged().1, Some(folder)));
+    }
+
+    /// It is looked for once, where it matters, and once more after an installation was typed.
+    #[test]
+    fn it_is_looked_for_only_where_it_matters() {
+        let bench = Bench::new();
+        let asked = worker(&bench);
+        let state = bench.ui.state;
+        state.revise(|s| s.workbench.active = server_desktop::Tab::Desktop);
+        let asks = |page: WorkspacePage| {
+            state.revise(|s| s.workspace_page = page);
+            bench.ui.octoscode_enter();
+            state.revise(|s| s.octoscode_discovery.pending.take().is_some())
+        };
+        assert!(!asks(WorkspacePage::Desktop) && !asks(WorkspacePage::Monitor));
+        assert_eq!(asks(WorkspacePage::AppCenter), AVAILABLE);
+        assert_eq!(asks(WorkspacePage::Terminal), AVAILABLE, "no answer yet");
+        assert_eq!(asked(), if AVAILABLE { 2 } else { 0 });
+        // Nor does refreshing App Center ask for it in a build without the feature.
+        bench.ui.app_center_refresh_all();
+        assert_eq!(asked(), usize::from(AVAILABLE));
+        state.revise(|s| s.octoscode_discovery.pending = None);
+        if !AVAILABLE {
+            state.with(|s| assert!(!offered(s) && !shortcut(s)));
+            return;
+        }
+        state.revise(|s| s.octoscode_discovery.answer_for_test(missing()));
+        assert!(!asks(WorkspacePage::AppCenter) && !asks(WorkspacePage::Terminal));
+        state.with(|s| assert!(!shortcut(s), "no button without the program"));
+        state.revise(|s| {
+            s.octoscode_discovery.installing = true;
+            s.octoscode_discovery.look_again = true;
+        });
+        assert!(asks(WorkspacePage::AppCenter) && !asks(WorkspacePage::AppCenter));
+        // Back from the terminal: it may have ended by now.
+        assert!(!asks(WorkspacePage::Terminal) && asks(WorkspacePage::AppCenter));
+        state.revise(|s| s.octoscode_discovery.answer_for_test(installed()));
+        state.with(|s| assert!(shortcut(s)));
+        state.revise(|s| s.local_desktop = Some(crate::local_desktop::Target::Native));
+        state.with(|s| assert!(!offered(s) && !shortcut(s)));
+    }
+
+    /// Whether it is shown depends on the server's system, by the connection's own word or
+    /// Octoscode's search, and never on what App Center could read of the server's packages.
+    #[test]
+    fn it_is_shown_only_on_systems_it_runs_on() {
+        let bench = Bench::new();
+        let asked = worker(&bench);
+        let state = bench.ui.state;
+        // App Center's inventory: awaited, failed, and not asked for.
+        let inventories: [fn(&mut State); 3] = [
+            |s| s.software.app_center.pending = Some(5),
+            |s| {
+                s.software.app_center.pending = None;
+                s.software.app_center.error = "Permission denied".into();
+            },
+            |s| s.software.app_center = Default::default(),
+        ];
+        for inventory in inventories {
+            state.revise(inventory);
+            for (host, shown) in [
+                (Some(HostOs::Linux), true),
+                (Some(HostOs::MacOs), true),
+                (Some(HostOs::Windows), false),
+                (Some(HostOs::Unknown), false),
+                (None, false),
+            ] {
+                // The connection says it first, or the monitor.
+                for by_monitor in [false, true] {
+                    state.revise(|s| {
+                        s.octoscode_discovery = Discovery::default();
+                        s.server_apps.applications.host = host.filter(|_| !by_monitor);
+                        s.metrics.remote_platform = host.filter(|_| by_monitor);
+                    });
+                    state.with(|s| {
+                        assert_eq!(offered(s), AVAILABLE && shown, "{host:?}");
+                        // On a system that is not known, looking finds out.
+                        assert_eq!(may_look(s), AVAILABLE && (shown || host.is_none()));
+                    });
+                    asked();
+                    bench.ui.find_octoscode();
+                    assert_eq!(asked(), usize::from(shown || host.is_none()), "{host:?}");
+                }
+            }
+
+            // Not known, and found by looking: a server that has it, one that fails to answer,
+            // and one it does not run on.
+            state.revise(|s| {
+                s.octoscode_discovery = Discovery::default();
+                s.server_apps.applications.host = None;
+                s.metrics.remote_platform = None;
+            });
+            answer(&bench, Err("Timed out".into()));
+            state.with(|s| assert_eq!(offered(s), AVAILABLE, "to try again"));
+            answer(&bench, Ok(installed()));
+            state.with(|s| assert_eq!((offered(s), shortcut(s)), (AVAILABLE, AVAILABLE)));
+            state.revise(|s| {
+                s.octoscode_discovery.pending = Some(7);
+                let reply = Ok(Reply::OctoscodeUnsupported);
+                assert!(matches!(apply(&mut s.session_mut(), 7, reply), Ok(false)));
+                // Late, or not asked for.
+                let reply = Ok(Reply::OctoscodeUnsupported);
+                assert!(matches!(apply(&mut s.session_mut(), 6, reply), Ok(false)));
+            });
+            state.with(|s| assert!(!offered(s) && !may_look(s) && !shortcut(s)));
+            asked();
+            bench.ui.find_octoscode();
+            assert_eq!(asked(), 0, "and it is not asked again");
+        }
+        // Another connection may be to another server.
+        state.revise(|s| s.session_mut().reset_connection_apps());
+        state.with(|s| assert_eq!(may_look(s), AVAILABLE));
+    }
+
+    /// While an installation holds its lock, or something unknown is where the records go, the
+    /// dialog says so and offers none.
+    #[test]
+    fn an_installation_that_would_be_refused_is_not_offered() {
+        for (found, why) in [
+            (
+                Found {
+                    unfinished: true,
+                    ..missing()
+                },
+                UNFINISHED,
+            ),
+            (
+                Found {
+                    blocked: true,
+                    ..missing()
+                },
+                RECORDS,
+            ),
+        ] {
+            let bench = bench(found.clone());
+            assert!(has(&bench, why) && !bench.offers("Review installation"));
+            assert!(!bench.offers("Put in terminal") && bench.offers("Look again"));
+            // One that was under review is no longer.
+            bench.ui.close_dialog();
+            bench.ui.review_octoscode_installation();
+            answer(&bench, Ok(missing()));
+            assert!(bench.offers("Put in terminal"));
+            answer(&bench, Ok(found));
+            assert!(!bench.offers("Put in terminal") && has(&bench, why));
+        }
     }
 
     #[test]
@@ -701,6 +1362,10 @@ mod tests {
             INSTALL_START,
             NO_PLATFORM,
             NO_GLIBC,
+            PLAN_CHANGED,
+            SAVED,
+            UNFINISHED,
+            RECORDS,
             "Review installation",
             "Put in terminal",
             "Look again",
@@ -710,6 +1375,368 @@ mod tests {
         ] {
             let chinese = crate::i18n::translate_for(text, Language::SimplifiedChinese);
             assert_ne!(chinese, text, "not translated");
+        }
+    }
+
+    /// What a check of versions answers is only that. The search says where the programs are, if
+    /// an installation is done, and whether anything may be opened.
+    #[test]
+    fn a_check_only_adds_to_the_search() {
+        let mut found = installed();
+        found.checked = false;
+        for program in [&mut found.octoscode, &mut found.octos] {
+            program.as_mut().unwrap().version = None;
+        }
+        let bench = bench(found.clone());
+        let state = bench.ui.state;
+        let asked = worker(&bench);
+        let reply = |serial: u64, result: Result<Found, String>| {
+            state.revise(|s| {
+                let result = result.map(|found| Reply::Octoscode(Box::new(found)));
+                apply(&mut s.session_mut(), serial, result).is_ok()
+            })
+        };
+        let pending = || state.with(|s| s.octoscode_discovery.pending.unwrap());
+
+        // One of other programs than those shown is not used, and takes nothing away.
+        bench.press("Check versions");
+        let mut other = installed();
+        other.octoscode = program("/other/octoscode", "9.9.9");
+        assert!(reply(pending(), Ok(other)));
+        state.with(|s| {
+            assert!(ready(s) && s.octoscode_discovery.unchecked());
+            assert_eq!(s.octoscode_discovery.error(), "Invalid Octoscode response");
+            assert!(!command(s).unwrap().contains("/other/"));
+        });
+
+        // It does not end the wait for an installation, nor what App Center has to look for.
+        state.revise(|s| s.octoscode_discovery.wait_for_test());
+        bench.press("Check versions");
+        assert!(reply(pending(), Ok(installed())));
+        state.with(|s| {
+            let known = &s.octoscode_discovery;
+            assert!(known.installing && known.look_again && !known.unchecked());
+            assert!(ready(s));
+        });
+        bench.press("Look again");
+        assert!(reply(pending(), Ok(found)));
+        state.with(|s| assert!(!s.octoscode_discovery.installing && ready(s)));
+
+        // A search takes the place of a check. The late answer, or error, changes nothing.
+        asked();
+        for late in [Ok(installed()), Err("Timed out".to_owned())] {
+            bench.press("Check versions");
+            let check = pending();
+            bench.ui.find_octoscode();
+            bench.ui.find_octoscode();
+            assert_eq!(asked(), 2, "the check, and one search");
+            assert_ne!(pending(), check);
+            reply(check, late);
+            state.with(|s| {
+                let known = &s.octoscode_discovery;
+                assert!(known.searching() && !ready(s) && known.error().is_empty());
+                assert!(known.unchecked());
+            });
+            let mut fresh = known_paths(&bench);
+            fresh.octoscode.as_mut().unwrap().path = "/new/octoscode".into();
+            assert!(reply(pending(), Ok(fresh)));
+            state.with(|s| assert!(ready(s) && command(s).unwrap().contains("/new/octoscode")));
+        }
+    }
+
+    /// While the last search failed there is nothing to check, however it is asked for; the next
+    /// one that succeeds brings everything back.
+    #[test]
+    fn a_failed_search_leaves_nothing_to_check() {
+        let mut found = installed();
+        found.checked = false;
+        let bench = bench(found.clone());
+        let state = bench.ui.state;
+        let asked = worker(&bench);
+        answer(&bench, Err("refresh failed".into()));
+        assert!(!bench.offers("Check versions") && !bench.offers("Open in terminal"));
+        assert!(bench.offers("Look again"));
+        bench.ui.check_octoscode();
+        assert_eq!(asked(), 0);
+        state.with(|s| assert!(!s.octoscode_discovery.busy() && !shortcut(s)));
+        answer(&bench, Ok(found));
+        assert!(bench.offers("Check versions") && bench.offers("Open in terminal"));
+        state.with(|s| assert_eq!(shortcut(s), AVAILABLE));
+
+        // A search that can't be sent is one that failed, also when it was to replace a check.
+        bench.press("Check versions");
+        let check = state.with(|s| s.octoscode_discovery.pending.unwrap());
+        let (closed, gone) = crate::worker::request_channel();
+        drop(gone);
+        state.revise(|s| s.worker = Some((1, closed)));
+        bench.ui.find_octoscode();
+        state.revise(|s| {
+            assert!(!ready(s) && !s.octoscode_discovery.failed.is_empty());
+            let late = Ok(Reply::Octoscode(Box::new(installed())));
+            assert!(matches!(
+                apply(&mut s.session_mut(), check, late),
+                Ok(false)
+            ));
+            assert!(!ready(s) && !shortcut(s));
+        });
+    }
+
+    /// The dialog with a real server behind it: every button's request is run there by the worker's
+    /// own code, and its answer comes back the usual way. An account without sudo installs, checks
+    /// and opens; another account of the same server sees none of it. Pressing Enter in the tab is
+    /// this test running the line that was typed there. The page is not drawn.
+    #[test]
+    #[ignore = "requires tools/copilot_command_vm.py, and downloads the published packages"]
+    fn the_dialog_works_with_a_real_server() -> anyhow::Result<()> {
+        use anyhow::{Context as _, ensure};
+        use arcnix_core::config::model::{AuthMethod, ServerProfile};
+        use arcnix_core::connection::remote::{PendingConnection, RemoteSession};
+        use arcnix_core::software::octoscode_records::Owner;
+
+        if std::env::var("ARCNIX_TEST_OCTOSCODE_DOWNLOAD").as_deref() != Ok("1") {
+            eprintln!("skipped: ARCNIX_TEST_OCTOSCODE_DOWNLOAD is not 1");
+            return Ok(());
+        }
+        let vm = std::fs::read(std::env::var("ARCNIX_TEST_COMMAND_VM")?)?;
+        let vm: serde_json::Value = serde_json::from_slice(&vm)?;
+        let connect = |account: &str| -> anyhow::Result<RemoteSession> {
+            let address = vm["address"].as_str().context("ready file")?;
+            let address: std::net::SocketAddrV4 = address.parse()?;
+            ensure!(address.ip().is_private(), "Only a local VM");
+            let pending = PendingConnection::open(&ServerProfile {
+                host: address.ip().to_string(),
+                port: address.port(),
+                username: account.into(),
+                auth: AuthMethod::Password,
+                ..Default::default()
+            })?;
+            let fingerprint = pending.fingerprint().to_owned();
+            let secret = vm["accounts"][account].as_str().context("ready file")?;
+            pending.authenticate(secret, &fingerprint)
+        };
+        /// Removes what the installation made, however the test ends.
+        struct Installed<'a>(&'a RemoteSession);
+        impl Drop for Installed<'_> {
+            fn drop(&mut self) {
+                let _ = self.0.exec(
+                    r#"cd "${HOME:?}" && rm -rf .octos .local/bin/octoscode .arcnix/user-apps/octoscode .arcnix-octoscode.*; rmdir .local/bin .local .arcnix/user-apps .arcnix"#,
+                );
+            }
+        }
+        let list = r#"find "$HOME" -mindepth 1 | sort"#;
+        let (first, second) = (connect("denied")?, connect("deploy")?);
+        let before = (first.exec(list)?.stdout, second.exec(list)?.stdout);
+        ensure!(
+            ![".octos", ".local", ".arcnix"]
+                .iter()
+                .any(|name| before.0.contains(name))
+        );
+        let installed = Installed(&first);
+
+        let bench = Bench::new();
+        bench.mount(col().fill((body(&bench.ui), row().fill(buttons(&bench.ui)))));
+        let state = bench.ui.state;
+        let (requests, kept) = crate::worker::request_channel();
+        state.revise(|s| s.worker = Some((1, requests.clone())));
+        // Answers what was asked since the last time, in order, as the worker does.
+        let serve = |remote: &RemoteSession, target: Target, server: &str| -> usize {
+            let mut asked = 0;
+            for (request, _) in kept.try_iter() {
+                let Action::ServerApps(action) = request.action else {
+                    continue;
+                };
+                asked += 1;
+                let result = crate::server_apps_worker::handle(remote, action, &|| true);
+                let result = result.map_err(|error| format!("{error:#}"));
+                let server = Some(server.to_owned());
+                bench
+                    .ui
+                    .session_server_app_reply(&target, &server, request.serial, result);
+            }
+            asked
+        };
+        let front = |remote: &RemoteSession| serve(remote, Target::Active, "server-1");
+        let typed = || state.with(|s| s.terminal.staged().0.to_owned());
+
+        // Read first, then typed and not run: the server still has nothing.
+        bench.ui.review_octoscode_installation();
+        assert!(!bench.offers("Put in terminal"));
+        assert_eq!(front(&first), 1);
+        assert!(has(&bench, "denied @ Test") && has(&bench, INSTALLS));
+        bench.press("Put in terminal");
+        assert_eq!(front(&first), 1);
+        state.with(|s| {
+            assert!(!showing(s) && !s.terminal.staged().2, "not submitted");
+            assert!(s.octoscode_discovery.installing);
+        });
+        let line = typed();
+        bench.ui.find_octoscode();
+        front(&first);
+        state.with(|s| assert!(!decision(s).status.installed() && !shortcut(s)));
+
+        // Enter. Only another search says that it is there.
+        let log = "/var/tmp/arcnix-octoscode-dialog.log";
+        let line = arcnix_core::automation::remote_tasks::quote(&format!("{line}; echo ENDED"));
+        first.exec(&format!(
+            "rm -f {log}; nohup sh -c {line} > {log} 2>&1 < /dev/null &"
+        ))?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+        let said = loop {
+            let said = first.exec(&format!("cat {log}"))?.stdout;
+            if said.ends_with("ENDED\n") || std::time::Instant::now() > deadline {
+                break said;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        };
+        first.exec(&format!("rm -f {log}"))?;
+        assert!(said.contains("Installed Octoscode"), "{said}");
+        state.with(|s| assert!(!decision(s).status.installed()));
+        bench.ui.find_octoscode();
+        front(&first);
+        let owners = || {
+            let found = known_paths(&bench);
+            [found.octoscode, found.octos].map(|program| program.map(|program| program.owner))
+        };
+        assert!(matches!(
+            owners(),
+            [Some(Owner::Recorded(_)), Some(Owner::Recorded(_))]
+        ));
+        state.with(|s| assert!(!s.octoscode_discovery.installing));
+
+        // Asked to open during a check: the check's answer opens nothing, the search after it does.
+        let program = "\"$HOME/.local/bin/octoscode\"";
+        bench.ui.check_octoscode();
+        bench.ui.open_octoscode(None);
+        first.exec(&format!("mv {program} {program}.away"))?;
+        assert_eq!(front(&first), 2, "the check, then the search");
+        state.with(|s| assert!(!ready(s) && !shortcut(s), "it is gone by now"));
+        first.exec(&format!("mv {program}.away {program}"))?;
+        bench.press("Look again");
+        front(&first);
+        bench.press("Check versions");
+        assert!(!bench.offers("Open in terminal"));
+        front(&first);
+        assert!(matches!(
+            owners(),
+            [Some(Owner::Managed(_)), Some(Owner::Managed(_))]
+        ));
+        assert!(bench.offers("Open in terminal"));
+
+        // The other account, in front now, with an answer for the first one still to come.
+        bench.press("Look again");
+        switch_away(&bench);
+        assert_eq!(serve(&first, Target::Parked, "server-1"), 1);
+        state.with(|s| assert!(s.octoscode_discovery.found.is_none()));
+        state.revise(|s| s.worker = Some((1, requests.clone())));
+        bench.ui.open_octoscode(None);
+        assert_eq!(serve(&second, Target::Active, "server-2"), 1);
+        let theirs = known_paths(&bench);
+        assert_eq!(
+            (&*theirs.account, &*theirs.home),
+            ("deploy", "/home/deploy")
+        );
+        assert!(theirs.octoscode.is_none() && theirs.octos.is_none());
+        assert!(!bench.offers("Open in terminal") && bench.offers("Review installation"));
+        state.with(|s| assert_eq!(s.terminal.session_count(), 0));
+
+        // Back: its own dialog, and the command for its own program, typed and not submitted.
+        switch_back(&bench);
+        bench.press("Open in terminal");
+        state.with(|s| assert!(!showing(s) && !s.terminal.staged().2));
+        let command = typed();
+        assert!(command.contains("/home/denied/.local/bin/octoscode"));
+        let version = first.exec(&format!("{command} --version"))?.stdout;
+        assert!(version.starts_with("octoscode 0.3.1"), "{version}");
+
+        drop(installed);
+        assert_eq!(first.exec(list)?.stdout, before.0, "nothing else is left");
+        assert_eq!(second.exec(list)?.stdout, before.1);
+        Ok(())
+    }
+
+    fn known_paths(bench: &Bench) -> Found {
+        let state = bench.ui.state;
+        state.with(|s| s.octoscode_discovery.found.clone().unwrap())
+    }
+
+    #[cfg(feature = "octoscode")]
+    mod independent_review {
+        use super::*;
+
+        fn paths() -> Found {
+            let mut found = installed();
+            found.checked = false;
+            found.octoscode.as_mut().unwrap().version = None;
+            found.octos.as_mut().unwrap().version = None;
+            found
+        }
+
+        fn respond(bench: &Bench, result: Result<Found, String>) {
+            bench.ui.state.revise(|s| {
+                let serial = s.octoscode_discovery.pending.expect("request in progress");
+                let reply = result.map(|found| Reply::Octoscode(Box::new(found)));
+                assert!(matches!(
+                    apply(&mut s.session_mut(), serial, reply),
+                    Ok(false)
+                ));
+            });
+        }
+
+        #[test]
+        fn version_reply_cannot_clear_a_discovery_failure() {
+            let bench = bench(paths());
+            let asked = worker(&bench);
+            bench.press("Look again");
+            assert_eq!(asked(), 1);
+            respond(&bench, Err("refresh failed".into()));
+            let state = bench.ui.state;
+            state.with(|s| assert!(!ready(s) && !shortcut(s)));
+            // A fix may disable checking versions until another successful discovery.
+            bench.ui.check_octoscode();
+            if asked() == 1 {
+                // parse_versions keeps the paths even if neither program returned a version.
+                respond(
+                    &bench,
+                    Ok(Found {
+                        checked: true,
+                        ..paths()
+                    }),
+                );
+            }
+            state.with(|s| {
+                assert!(
+                    !ready(s) && !shortcut(s),
+                    "ready={}, shortcut={}, error={:?}",
+                    ready(s),
+                    shortcut(s),
+                    s.octoscode_discovery.error()
+                );
+            });
+            bench.press("Look again");
+            respond(&bench, Ok(paths()));
+            state.with(|s| assert!(ready(s) && shortcut(s)));
+        }
+
+        #[test]
+        fn a_pending_version_check_cannot_replace_a_fresh_path_lookup() {
+            let bench = bench(paths());
+            bench.ui.close_dialog();
+            let asked = worker(&bench);
+            bench.ui.check_octoscode();
+            assert_eq!(asked(), 1);
+            let version_serial = bench
+                .ui
+                .state
+                .with(|s| s.octoscode_discovery.pending.unwrap());
+            bench.ui.open_octoscode(None);
+            bench.ui.state.revise(|s| {
+                let reply = Ok(Reply::Octoscode(Box::new(installed())));
+                assert!(matches!(
+                    apply(&mut s.session_mut(), version_serial, reply),
+                    Ok(false)
+                ));
+                assert!(!ready(s), "launch was enabled without rechecking the paths");
+            });
         }
     }
 }

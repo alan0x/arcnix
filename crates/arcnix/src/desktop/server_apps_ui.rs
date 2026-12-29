@@ -663,7 +663,12 @@ impl State {
             Err(remaining) => *remaining,
         };
         let result = match octoscode_ui::apply(&mut session, serial, result) {
-            Ok(true) => return Ok(SessionFollowUp::RunOctoscodeInstaller),
+            // Only the session in front opens a tab. Another one keeps its line until the person
+            // comes back and asks for it.
+            Ok(true) if *target == Target::Active => {
+                return Ok(SessionFollowUp::RunOctoscodeInstaller);
+            }
+            Ok(true) => return Ok(SessionFollowUp::None),
             Ok(false) => return Ok(SessionFollowUp::None),
             Err(result) => *result,
         };
@@ -857,6 +862,7 @@ impl Ui {
                 self.enter_discovered_apps();
                 self.open_pending_local_shell();
                 self.terminal_enter();
+                self.octoscode_enter();
             }
             Some(FollowUp::SendActive) => self.send_desktop_sync(),
             Some(FollowUp::Log(log)) => self.record_log(log),

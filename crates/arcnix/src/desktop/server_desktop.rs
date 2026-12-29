@@ -731,6 +731,7 @@ impl Ui {
         self.terminal_enter();
         self.observability_enter();
         self.app_center_enter();
+        self.octoscode_enter();
         self.files_enter();
         if self.state.with(|s| {
             visible(s)

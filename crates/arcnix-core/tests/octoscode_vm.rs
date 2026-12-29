@@ -11,6 +11,7 @@ use arcnix_core::config::model::{AuthMethod, ServerProfile};
 use arcnix_core::connection::remote::{PendingConnection, RemoteSession};
 use arcnix_core::software::octoscode::{self, Backend};
 use arcnix_core::software::octoscode_install::{OCTOS_VERSION, OCTOSCODE_VERSION, Refusal, stage};
+use arcnix_core::software::octoscode_records::Owner;
 use semver::Version;
 use serde_json::Value;
 
@@ -62,14 +63,23 @@ chmod 700 "$HOME/.local/bin/octoscode" "$HOME/.octos/bin/octos""#;
         .ok()
         .and_then(|found| found.command().ok())
         .map(|command| remote.exec(&format!("cd /var/tmp && {command}")));
+    // Another account of the same server, while this one has both.
+    let other = octoscode::find(&connect("denied")?);
     // Only what this test put there; the folders go if nothing else is in them.
     remote.exec(
         r#"rm -f "$HOME/.local/bin/octoscode" "$HOME/.octos/bin/octos"; rmdir "$HOME/.local/bin" "$HOME/.local" "$HOME/.octos/bin" "$HOME/.octos" 2>/dev/null || :"#,
     )?;
-    let (shown, found) = (shown?, found?);
+    let (shown, found, other) = (shown?, found?, other?);
+    assert_eq!((&*other.account, &*other.home), ("denied", "/home/denied"));
+    assert!(other.octoscode.is_none() && other.octos.is_none());
     assert_eq!((shown.checked, shown.backend()), (false, Backend::Unknown));
     let octoscode = found.octoscode.as_ref().context("not found")?;
     assert_eq!(octoscode.path, "/home/free/.local/bin/octoscode");
+    assert_eq!(
+        octoscode.owner,
+        Owner::External,
+        "Arcnix did not put it there"
+    );
     assert_eq!(octoscode.version, Some(Version::new(0, 3, 1)));
     assert_eq!(found.backend(), Backend::Ready);
     let opened = opened.context("no command")??;
@@ -87,9 +97,16 @@ fn it_is_installed_by_the_reviewed_script() -> Result<()> {
         return Ok(());
     }
     let remote = connect("denied")?;
-    let left = "find \"$HOME\" -mindepth 1 -maxdepth 1 | sort";
+    // The home folder, and everything Arcnix keeps there: other data of its own may be there.
+    let left =
+        r#"cd "$HOME" && { find . -mindepth 1 -maxdepth 1; find .arcnix 2>/dev/null; } | sort"#;
     let before = remote.exec(left)?.stdout;
-    ensure!(!before.contains("/.octos") && !before.contains("/.local"));
+    let store = ".arcnix/user-apps/octoscode";
+    ensure!(
+        ["./.octos", "./.local", store]
+            .iter()
+            .all(|name| !before.contains(name))
+    );
     let installation = octoscode::find(&remote)?
         .installation()
         .ok()
@@ -118,6 +135,22 @@ fn it_is_installed_by_the_reviewed_script() -> Result<()> {
         }
         anyhow::bail!("the installation did not end")
     };
+    // A record Arcnix does not know is not replaced: none is offered, and the script refuses.
+    remote.exec(&format!(
+        "cd \"$HOME\" && mkdir -p {store} && echo mine > {store}/octos.json"
+    ))?;
+    let foreign = octoscode::find(&remote)?.installation();
+    let blocked = run(&stage(&remote, &installation)?)?;
+    let made: Vec<&str> = [store, ".arcnix/user-apps", ".arcnix"]
+        .into_iter()
+        .filter(|folder| !before.lines().any(|line| line == *folder))
+        .collect();
+    let made = made.join(" ");
+    let record = remote
+        .exec(&format!(
+            "cd \"$HOME\" && cat {store}/octos.json && rm {store}/octos.json && rmdir {made}"
+        ))?
+        .stdout;
     // Octos is taken back when Octoscode has nowhere to go.
     remote.exec("echo mine > \"$HOME/.local\"")?;
     let undone = run(&stage(&remote, &installation)?)?;
@@ -133,15 +166,26 @@ fn it_is_installed_by_the_reviewed_script() -> Result<()> {
     let refused = remote.exec(&format!("echo 'exit 0' >> '{file}'; {changed}"))?;
     remote.exec(&format!("rm -f '{file}'"))?;
     let said = run(&line)?;
-    let found = octoscode::check(&remote, &octoscode::find(&remote)?)?;
+    let recorded = octoscode::find(&remote)?;
+    let found = octoscode::check(&remote, &recorded)?;
+    // Changed behind Arcnix's back: no longer its own, and the other one still is.
+    remote.exec("echo >> \"$HOME/.octos/bin/model_catalog.json\"")?;
+    let altered = octoscode::check(&remote, &octoscode::find(&remote)?)?;
     // A second run of the same script refuses, and changes nothing.
     let again = run(&stage(&remote, &installation)?)?;
     let running = remote.exec("pgrep -u \"$(id -u)\" -x octos || :")?.stdout;
-    // Only what the installation made: neither folder was there before.
+    // Only what the installation made. The records go by name, and of the folders for them those
+    // that were not there before, if nothing else is in them.
+    remote.exec(&format!(
+        "cd \"${{HOME:?}}\" && rm -f {store}/octoscode.json {store}/octos.json; rmdir {made}"
+    ))?;
     remote.exec(
         "rm -rf \"$HOME/.octos\" \"$HOME/.local/bin/octoscode\"; rmdir \"$HOME/.local/bin\" \"$HOME/.local\"",
     )?;
 
+    assert_eq!(foreign, Err(Refusal::Records));
+    assert!(blocked.contains("octos.json is not a record"), "{blocked}");
+    assert!(!blocked.contains("Downloading") && record == "mine\n");
     assert!(undone.contains("/.local cannot be made"), "{undone}");
     assert!(undone.contains("status 1\n") && kept == "mine\n");
     let without_line = |text: &str| -> Vec<String> {
@@ -158,6 +202,22 @@ fn it_is_installed_by_the_reviewed_script() -> Result<()> {
     assert_eq!(version(&found.octos), Some(OCTOS_VERSION));
     assert_eq!(found.backend(), Backend::Ready);
     assert_eq!(found.installation(), Err(Refusal::Nothing));
+    let owners = |found: &octoscode::Found| -> Option<(Owner, Owner)> {
+        Some((found.octoscode.as_ref()?.owner, found.octos.as_ref()?.owner))
+    };
+    assert!(matches!(
+        owners(&recorded),
+        Some((Owner::Recorded(_), Owner::Recorded(_)))
+    ));
+    assert!(matches!(
+        owners(&found),
+        Some((Owner::Managed(_), Owner::Managed(_)))
+    ));
+    assert!(matches!(
+        owners(&altered),
+        Some((Owner::Managed(_), Owner::Mismatch))
+    ));
+    assert!(!recorded.unfinished, "the lock is gone");
     assert!(again.contains("is already there"), "{again}");
     assert_eq!(running, "", "nothing was started");
     assert_eq!(remote.exec(left)?.stdout, before, "nothing else is left");

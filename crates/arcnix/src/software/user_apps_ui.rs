@@ -1,0 +1,612 @@
+//! App Center's part of the applications an account on the server has for itself. They have no
+//! package, need no administrator rights and open in a terminal, so none of the checks for the
+//! server's own software apply to them, and nothing here loosens those.
+//!
+//! App Center knows them only as a [`UserApp`]. The functions it calls ask the application that is
+//! meant; Octoscode, below them, is the only one so far.
+use arcnix_core::software::octoscode::Program;
+use arcnix_core::software::octoscode_install::{OCTOS_VERSION, OCTOSCODE_VERSION, Refusal};
+use arcnix_core::software::octoscode_records::{Component, Owner};
+use arcnix_core::software::user_apps::{Action, Decision, Status, UserApp};
+
+use super::app_center_ui::Status as CardStatus;
+use crate::i18n::desktop as i18n;
+use crate::i18n::desktop::btn;
+use crate::*;
+
+const SCOPE: &str = "Current SSH account. No sudo required.";
+const FOR_ACCOUNT: &str = "Current SSH account.";
+const AVAILABLE_OUTSIDE: &str = "Available to the current SSH account. Installed outside Arcnix.";
+const AVAILABLE_TO: &str = "Available to the current SSH account.";
+const RUNS_IN: &str = "A new terminal tab. It starts when you press Enter there.";
+const AI_PROVIDER: &str = "Set up in Octoscode, with a key of its own that stays on this server. Copilot's provider, key, approvals and conversations are not shared with it.";
+const SOURCE: &str = "The publisher's releases on GitHub, downloaded by this server.";
+const EXTERNAL: &str =
+    "Installed outside Arcnix. Arcnix can open it, and does not update or remove it.";
+const RECORDED: &str =
+    "An Arcnix installation record was found. The installed files have not been verified yet.";
+const MANAGED: &str = "The installed files match the Arcnix installation record.";
+const MISMATCH: &str = "The installed files differ from the installation record. Arcnix will not manage this installation.";
+const UNRECOGNIZED: &str = "There is an installation record that this version of Arcnix does not recognize. Arcnix will not manage this installation.";
+const WAITING: &str = "The installation is in a terminal tab and runs once you press Enter there. When it is done, choose Look again. If you did not run it, you can delete the file ~/.arcnix-octoscode.* it left in the home folder.";
+
+/// Whether the application is shown for the account that is signed in.
+pub(super) fn offered(s: &State, app: UserApp) -> bool {
+    match app {
+        UserApp::Octoscode => octoscode_ui::offered(s),
+    }
+}
+
+pub(super) fn decision(s: &State, app: UserApp) -> Decision {
+    match app {
+        UserApp::Octoscode => octoscode_ui::decision(s),
+    }
+}
+
+/// Whether the server can be asked about it now.
+pub(super) fn can_look(s: &State, app: UserApp) -> bool {
+    match app {
+        UserApp::Octoscode => octoscode_ui::may_look(s) && !s.octoscode_discovery.busy(),
+    }
+}
+
+pub(super) fn look(ui: &Ui, app: UserApp) {
+    match app {
+        UserApp::Octoscode => ui.find_octoscode(),
+    }
+}
+
+/// For a card. Whatever keeps an installed application from opening stands out there.
+pub(super) fn status(s: &State, app: UserApp) -> CardStatus {
+    match decision(s, app).status {
+        Status::NotChecked | Status::Failed => CardStatus::Unknown,
+        Status::Checking => CardStatus::Checking,
+        Status::NotInstalled => CardStatus::Missing,
+        Status::Unfinished | Status::MissingDependency | Status::OldDependency => {
+            CardStatus::Unavailable
+        }
+        Status::Unconfirmed | Status::Ready => CardStatus::Installed,
+    }
+}
+
+pub(super) fn status_label(s: &State, app: UserApp) -> &'static str {
+    match (decision(s, app).status, app) {
+        (Status::NotChecked, _) => "Not checked yet",
+        (Status::Checking, _) => "Checking…",
+        (Status::Failed, _) => "Status unavailable",
+        (Status::NotInstalled, _) => "Not installed",
+        (Status::Unfinished, _) => "Installation unfinished",
+        (Status::MissingDependency, UserApp::Octoscode) => "Octos is missing",
+        (Status::OldDependency, UserApp::Octoscode) => "Octos is too old",
+        (Status::Unconfirmed | Status::Ready, _) => "Installed",
+    }
+}
+
+pub(super) fn action_label(action: Action) -> &'static str {
+    match action {
+        Action::Wait => "Checking…",
+        Action::Look => "Look again",
+        Action::ReviewInstallation => "Review installation",
+        Action::Explain => "Details",
+        Action::Open => "Open in terminal",
+    }
+}
+
+/// Whether the action can be taken now. Reading about it never needs a terminal.
+pub(super) fn can(s: &State, app: UserApp, action: Action) -> bool {
+    match action {
+        Action::Wait => false,
+        Action::Look => can_look(s, app),
+        Action::Explain => true,
+        Action::ReviewInstallation | Action::Open => s.terminal_available(),
+    }
+}
+
+pub(super) fn run(ui: &Ui, app: UserApp, action: Action) {
+    match (action, app) {
+        (Action::Look, _) => look(ui, app),
+        (Action::ReviewInstallation, UserApp::Octoscode) => ui.review_octoscode_installation(),
+        (Action::Open, UserApp::Octoscode) => ui.open_octoscode(None),
+        (Action::Wait | Action::Explain, _) => {}
+    }
+}
+
+/// The page's part about it: what the account has, and what installing would do.
+pub(super) fn details(ui: Ui, app: UserApp) -> impl Widget {
+    match app {
+        UserApp::Octoscode => octoscode_details(ui),
+    }
+}
+
+/// The program itself, as the last search found it.
+fn program(s: &State, app: UserApp) -> Option<&Program> {
+    match app {
+        UserApp::Octoscode => s.octoscode_discovery.found()?.octoscode.as_ref(),
+    }
+}
+
+/// Where the row in Installed says it comes from. Being found says nothing about whose it is.
+pub(super) fn source(s: &State, app: UserApp) -> &'static str {
+    match program(s, app).map(|program| program.owner) {
+        Some(Owner::Recorded(_) | Owner::Managed(_)) => "This account",
+        _ => "Outside Arcnix",
+    }
+}
+
+/// What the row in Installed says of it: what is wrong, or its version.
+pub(super) fn installed_note(s: &State, app: UserApp) -> String {
+    let status = decision(s, app).status;
+    if matches!(status, Status::MissingDependency | Status::OldDependency) {
+        return status_label(s, app).to_owned();
+    }
+    match program(s, app).and_then(|program| program.version.as_ref()) {
+        Some(version) => version.to_string(),
+        None => "Version not checked".into(),
+    }
+}
+
+fn owner(program: &Program) -> &'static str {
+    match program.owner {
+        Owner::External => EXTERNAL,
+        Owner::Recorded(_) => RECORDED,
+        Owner::Managed(_) => MANAGED,
+        Owner::Mismatch => MISMATCH,
+        Owner::Unrecognized => UNRECOGNIZED,
+    }
+}
+
+/// For whom the Octoscode that is there is, as far as Arcnix knows. Its own installation is this
+/// account's; of any other, only that this account can run it is known.
+fn installed_for(s: &State) -> Option<&'static str> {
+    match program(s, UserApp::Octoscode)?.owner {
+        Owner::Recorded(_) | Owner::Managed(_) => Some(FOR_ACCOUNT),
+        _ => None,
+    }
+}
+fn available_to(s: &State) -> Option<&'static str> {
+    match program(s, UserApp::Octoscode)?.owner {
+        Owner::Recorded(_) | Owner::Managed(_) => None,
+        Owner::External => Some(AVAILABLE_OUTSIDE),
+        Owner::Mismatch | Owner::Unrecognized => Some(AVAILABLE_TO),
+    }
+}
+/// For whom Arcnix would install what is missing, where it has something to install.
+fn scope(s: &State) -> Option<&'static str> {
+    let refusal = match s.octoscode_discovery.found() {
+        None => return Some(SCOPE),
+        Some(found) => found.installation().err(),
+    };
+    let never = matches!(
+        refusal,
+        Some(Refusal::Nothing | Refusal::Platform | Refusal::Glibc)
+    );
+    (!never).then_some(SCOPE)
+}
+
+/// What there is of a program, or what would be installed: the same plan the review shows.
+fn component(s: &State, component: Component) -> Vec<String> {
+    let Some(found) = s.octoscode_discovery.found() else {
+        return vec!["Not checked yet".into()];
+    };
+    if let Some(program) = found.program(component) {
+        let version = match &program.version {
+            Some(version) => format!("Version {version} · {}", program.path),
+            None => program.path.clone(),
+        };
+        return vec![version, owner(program).into()];
+    }
+    let version = match component {
+        Component::Octoscode => OCTOSCODE_VERSION,
+        Component::Octos => OCTOS_VERSION,
+    };
+    let home = if found.home.is_empty() {
+        "~"
+    } else {
+        &found.home
+    };
+    match found.installation() {
+        Ok(_) => vec![format!(
+            "Not installed. Arcnix installs version {version} in {home}/{}.",
+            component.folder()
+        )],
+        Err(_) => vec!["Not installed".into()],
+    }
+}
+
+/// What the installation needs, for what is missing here.
+fn requirements(s: &State) -> Vec<String> {
+    let found = s.octoscode_discovery.found();
+    let Some(needs) = found.and_then(|found| found.requirements()) else {
+        return Vec::new();
+    };
+    let ((major, minor), space) = (needs.glibc, needs.space());
+    let tools = match needs.tools {
+        ["tar", "xz"] => "These programs: curl or wget, tar and xz.",
+        ["tar", "gzip"] => "These programs: curl or wget, tar and gzip.",
+        _ => "These programs: curl or wget, tar, gzip and xz.",
+    };
+    vec![
+        format!(
+            "Linux on x86-64 or ARM64 with glibc {major}.{minor} or later, and {space} MB of free space."
+        ),
+        tools.into(),
+    ]
+}
+
+/// A line of the page: what it is about, and what there is to say, if anything.
+fn fact(
+    state: Cage<State>,
+    label: &'static str,
+    read: impl Fn(&State) -> Vec<String> + Clone + 'static,
+) -> impl Widget {
+    let shown = read.clone();
+    when(state.map(move |s| !shown(s).is_empty()), move || {
+        let read = read.clone();
+        row().class("user-app-fact").fill((
+            text()
+                .class("user-app-fact-name subtle")
+                .content(i18n::bind(label)),
+            col().class("user-app-fact-text").fill(
+                each(state.map(read))
+                    .key(|line| line.clone())
+                    .children(|line| {
+                        text()
+                            .selectable(true)
+                            .content(i18n::bind(line.value.get()))
+                    }),
+            ),
+        ))
+    })
+}
+
+/// What the account has, what installing would do, and what Octoscode is allowed to do then.
+fn octoscode_details(ui: Ui) -> impl Widget {
+    const APP: UserApp = UserApp::Octoscode;
+    let state = ui.state;
+    let one = |text: &'static str| move |_: &State| vec![text.to_owned()];
+    let some = |read: fn(&State) -> Option<&'static str>| {
+        move |s: &State| read(s).map(str::to_owned).into_iter().collect()
+    };
+    let note = move |class: &'static str, read: fn(&State) -> Option<String>| {
+        when(state.map(move |s| read(s).is_some()), move || {
+            text()
+                .class(class)
+                .content(i18n::bind(state.map(move |s| read(s).unwrap_or_default())))
+        })
+    };
+    let (check, again, stop, open) = (ui.clone(), ui.clone(), ui.clone(), ui.clone());
+    col().class("user-app").fill((
+        note("subtle", |s| {
+            (s.octoscode_discovery.busy()).then(|| octoscode_ui::progress(s).to_owned())
+        }),
+        note("error", |s| {
+            let error = s.octoscode_discovery.error();
+            (!error.is_empty()).then(|| error.to_owned())
+        }),
+        note("user-app-problem", |s| {
+            // Not being installed is no problem here.
+            let found = s.octoscode_discovery.found()?;
+            found.octoscode.as_ref()?;
+            octoscode_ui::problem(s).map(str::to_owned)
+        }),
+        note("user-app-problem", |s| {
+            octoscode_ui::refusal(s).map(str::to_owned)
+        }),
+        note("user-app-problem", |s| {
+            // When it keeps an installation from being offered, that says it already.
+            let found = s.octoscode_discovery.found()?;
+            let said = octoscode_ui::refusal(s) == Some(octoscode_ui::UNFINISHED);
+            (found.unfinished && !said).then(|| octoscode_ui::UNFINISHED.to_owned())
+        }),
+        note("hint", |s| {
+            s.octoscode_discovery
+                .installing()
+                .then(|| WAITING.to_owned())
+        }),
+        col().class("user-app-facts").fill((
+            fact(state, "Account", |s| vec![octoscode_ui::account(s)]),
+            fact(state, "Its rights", |s| {
+                vec![octoscode_ui::rights(s).to_owned()]
+            }),
+            fact(state, "Installation scope", some(scope)),
+            fact(state, "Installed for", some(installed_for)),
+            fact(state, "Availability", some(available_to)),
+            fact(state, "Opens in", one(RUNS_IN)),
+            fact(state, "Octoscode", |s| component(s, Component::Octoscode)),
+            fact(state, "Octos, which it needs", |s| {
+                component(s, Component::Octos)
+            }),
+            fact(state, "Download", |s| {
+                let found = s.octoscode_discovery.found();
+                let installs = found.is_some_and(|found| found.installation().is_ok());
+                installs.then(|| SOURCE.to_owned()).into_iter().collect()
+            }),
+            fact(state, "Requirements", requirements),
+            fact(state, "AI provider", one(AI_PROVIDER)),
+        )),
+        row().class("user-app-actions").fill((
+            btn("Look again", move || again.find_octoscode())
+                .enabled(state.map(|s| can(s, APP, Action::Look))),
+            when(
+                state.map(|s| s.octoscode_discovery.unchecked()),
+                move || {
+                    let check = check.clone();
+                    btn("Check versions", move || check.check_octoscode())
+                        .enabled(state.map(|s| s.octoscode_discovery.can_check()))
+                },
+            ),
+            when(state.map(|s| decision(s, APP).open_anyway), move || {
+                let open = open.clone();
+                btn("Open in terminal", move || open.open_octoscode(None))
+                    .enabled(state.map(|s| can(s, APP, Action::Open)))
+            }),
+            when(
+                state.map(|s| s.octoscode_discovery.installing()),
+                move || {
+                    let stop = stop.clone();
+                    btn("Stop waiting", move || stop.forget_octoscode_installation())
+                },
+            ),
+        )),
+        when(state.map(|s| s.octoscode_discovery.unchecked()), || {
+            text()
+                .class("hint")
+                .content(i18n::bind(octoscode_ui::NOT_CHECKED))
+        }),
+    ))
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use arcnix_core::software::octoscode::Found;
+    use arcnix_core::software::octoscode_records::RELEASES;
+
+    use super::*;
+
+    const APP: UserApp = UserApp::Octoscode;
+
+    pub(crate) fn found(octoscode: bool, octos: bool) -> Found {
+        let program = |path: &str| Program {
+            path: path.into(),
+            version: None,
+            owner: Owner::External,
+        };
+        Found {
+            root: Some(false),
+            account: "deploy".into(),
+            home: "/home/deploy".into(),
+            system: "Linux".into(),
+            machine: "x86_64".into(),
+            glibc: Some((2, 39)),
+            checked: false,
+            octoscode: octoscode.then(|| program("/home/deploy/.local/bin/octoscode")),
+            octos: octos.then(|| program("/home/deploy/.octos/bin/octos")),
+            unfinished: false,
+            blocked: false,
+        }
+    }
+
+    fn state(found: Found) -> State {
+        let mut s = State::new(AppConfig::default(), String::new(), String::new());
+        s.connected = true;
+        s.octoscode_discovery.answer_for_test(found);
+        s
+    }
+
+    #[test]
+    fn each_part_says_whose_it_is_or_what_would_be_installed() {
+        let s = state(found(false, true));
+        assert_eq!(
+            component(&s, Component::Octoscode),
+            [format!(
+                "Not installed. Arcnix installs version {OCTOSCODE_VERSION} in /home/deploy/.local/bin."
+            )]
+        );
+        // The Octos that is there is not on the list of what is installed.
+        let octos = component(&s, Component::Octos);
+        assert_eq!(octos, ["/home/deploy/.octos/bin/octos", EXTERNAL]);
+        // What it needs is for what is missing, and no more.
+        for (octoscode, octos, wanted) in [
+            (
+                false,
+                true,
+                ["glibc 2.35 ", " 100 MB ", ": curl or wget, tar and xz."],
+            ),
+            (
+                false,
+                false,
+                ["glibc 2.38 ", " 600 MB ", "tar, gzip and xz."],
+            ),
+            (true, false, ["glibc 2.38 ", " 600 MB ", "tar and gzip."]),
+        ] {
+            let said = requirements(&state(found(octoscode, octos))).join(" ");
+            for part in wanted {
+                assert!(said.contains(part), "{part}: {said}");
+            }
+        }
+        assert!(requirements(&state(found(true, true))).is_empty());
+
+        let mut mixed = found(true, true);
+        mixed.octoscode.as_mut().unwrap().owner = Owner::Managed(&RELEASES[0]);
+        mixed.octos.as_mut().unwrap().owner = Owner::Mismatch;
+        let s = state(mixed);
+        assert_eq!(component(&s, Component::Octoscode)[1], MANAGED);
+        assert_eq!(component(&s, Component::Octos)[1], MISMATCH);
+        assert_eq!(installed_note(&s, APP), "Version not checked");
+        assert_eq!(
+            installed_note(&state(found(true, false)), APP),
+            "Octos is missing"
+        );
+    }
+
+    /// Where Arcnix would install, and for whom what is there is, are two things. That something
+    /// was found does not make it this account's alone.
+    #[test]
+    fn being_found_is_not_being_this_accounts() {
+        let says = |s: &State| (scope(s), installed_for(s), available_to(s), source(s, APP));
+        let outside = "Outside Arcnix";
+        assert_eq!(
+            says(&state(found(false, false))),
+            (Some(SCOPE), None, None, outside)
+        );
+        let owned = |owner| {
+            let mut found = found(true, true);
+            let program = found.octoscode.as_mut().unwrap();
+            program.owner = owner;
+            if owner == Owner::External {
+                program.path = "/usr/local/bin/octoscode".into();
+            }
+            state(found)
+        };
+        let release = &RELEASES[0];
+        for (owner, expected) in [
+            (
+                Owner::External,
+                (None, None, Some(AVAILABLE_OUTSIDE), outside),
+            ),
+            (
+                Owner::Recorded(release),
+                (None, Some(FOR_ACCOUNT), None, "This account"),
+            ),
+            (
+                Owner::Managed(release),
+                (None, Some(FOR_ACCOUNT), None, "This account"),
+            ),
+            (Owner::Mismatch, (None, None, Some(AVAILABLE_TO), outside)),
+            (
+                Owner::Unrecognized,
+                (None, None, Some(AVAILABLE_TO), outside),
+            ),
+        ] {
+            let s = owned(owner);
+            assert_eq!(says(&s), expected, "{owner:?}");
+            // Whoever installed it, it opens.
+            assert_eq!(decision(&s, APP).action, Action::Open, "{owner:?}");
+        }
+        // Only a comparison says that the files match.
+        let texts = [Owner::Recorded(release), Owner::Managed(release)]
+            .map(|owner| component(&owned(owner), Component::Octoscode).remove(1));
+        assert_eq!(texts, [RECORDED, MANAGED]);
+        // An external Octoscode without Octos: Arcnix would install Octos for the account.
+        let s = state(found(true, false));
+        assert_eq!(
+            says(&s),
+            (Some(SCOPE), None, Some(AVAILABLE_OUTSIDE), outside)
+        );
+        // Where it has nothing to install, it does not say where it would.
+        let s = state(Found {
+            glibc: None,
+            ..found(false, false)
+        });
+        assert_eq!(scope(&s), None);
+    }
+
+    /// The page as a whole, for what an installation can be: put in a terminal, unfinished, and
+    /// blocked. Each reason is said once.
+    #[test]
+    fn an_installation_is_done_only_when_it_is_found() {
+        use crate::automation::copilot_panel::tests::Bench;
+        let bench = Bench::new();
+        bench.mount(details(bench.ui.clone(), APP));
+        let state = bench.ui.state;
+        let count = |text: &str| bench.texts().iter().filter(|shown| *shown == text).count();
+        let show = |found: Found| state.revise(|s| s.octoscode_discovery.answer_for_test(found));
+
+        show(found(false, false));
+        state.revise(|s| s.octoscode_discovery.wait_for_test());
+        assert_eq!(count(WAITING), 1);
+        assert!(bench.offers("Stop waiting"));
+        state.with(|s| {
+            assert_eq!(status_label(s, APP), "Not installed");
+            assert_eq!(decision(s, APP).action, Action::Look);
+        });
+
+        show(Found {
+            unfinished: true,
+            ..found(false, false)
+        });
+        assert_eq!(count(octoscode_ui::UNFINISHED), 1, "{:?}", bench.texts());
+        state.with(|s| {
+            assert_eq!(status_label(s, APP), "Installation unfinished");
+            assert_eq!(decision(s, APP).action, Action::Look);
+            assert!(status(s, APP) == CardStatus::Unavailable);
+        });
+        // Both are there: it opens, and the lock is still mentioned.
+        show(Found {
+            unfinished: true,
+            ..found(true, true)
+        });
+        assert_eq!(count(octoscode_ui::UNFINISHED), 1);
+        state.with(|s| assert_eq!(decision(s, APP).action, Action::Open));
+
+        show(Found {
+            blocked: true,
+            ..found(false, false)
+        });
+        assert_eq!(count(SCOPE), 1);
+        assert_eq!(count(SOURCE), 0, "nothing is downloaded");
+        state.with(|s| assert_eq!(decision(s, APP).action, Action::Explain));
+    }
+
+    #[test]
+    fn every_line_is_translated() {
+        let lines = [
+            SCOPE,
+            RUNS_IN,
+            AI_PROVIDER,
+            SOURCE,
+            EXTERNAL,
+            RECORDED,
+            MANAGED,
+            MISMATCH,
+            UNRECOGNIZED,
+            FOR_ACCOUNT,
+            AVAILABLE_OUTSIDE,
+            AVAILABLE_TO,
+            WAITING,
+            "Installation unfinished",
+            "Outside Arcnix",
+            "Installation scope",
+            "Availability",
+            "Not checked yet",
+            "Octos is missing",
+            "Octos is too old",
+            "Version not checked",
+            "Look again",
+            "Review installation",
+            "Open in terminal",
+            "Stop waiting",
+            "For this account",
+            "This account",
+            "Account",
+            "Its rights",
+            "Installed for",
+            "Opens in",
+            "Octos, which it needs",
+            "Download",
+            "Requirements",
+            "AI provider",
+            "Only applications found for this account are listed. System packages, projects and containers were not loaded.",
+        ];
+        let missing = state(found(false, false));
+        let mut checked = found(true, true);
+        checked.octoscode.as_mut().unwrap().version = Some(OCTOSCODE_VERSION);
+        let mut shown = vec![component(&missing, Component::Octos).remove(0)];
+        shown.extend(requirements(&missing));
+        shown.push(component(&state(checked), Component::Octoscode).remove(0));
+        for (octoscode, octos) in [(false, true), (true, false)] {
+            shown.extend(requirements(&state(found(octoscode, octos))));
+        }
+        let app = arcnix_core::software::software_catalog::get("octoscode").unwrap();
+        for text in lines
+            .into_iter()
+            .chain([app.summary, app.uses, app.description])
+            .chain(shown.iter().map(String::as_str))
+        {
+            let chinese = crate::i18n::translate_for(text, Language::SimplifiedChinese);
+            assert_ne!(chinese, text, "not translated");
+        }
+        let requirements = crate::i18n::translate_for(&shown[1], Language::SimplifiedChinese);
+        assert!(requirements.contains("glibc 2.38 ") && requirements.contains("600 MB"));
+    }
+}

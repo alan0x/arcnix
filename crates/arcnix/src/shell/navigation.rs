@@ -60,6 +60,7 @@ impl Ui {
         if page == Page::Servers {
             self.observability_enter();
             self.terminal_enter();
+            self.octoscode_enter();
         }
         if page == Page::Settings
             && self

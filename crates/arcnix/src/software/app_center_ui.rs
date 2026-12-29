@@ -1,7 +1,9 @@
 use arcnix_core::software::software_catalog::{self as catalog, App, Category, Inventory};
 use arcnix_core::software::software_install::{self, Source};
+use arcnix_core::software::user_apps;
 
 use super::software_install_ui::InstallSource;
+use super::user_apps_ui;
 use crate::i18n::desktop as i18n;
 use crate::i18n::desktop::{btn, icon_action, text_action};
 use crate::*;
@@ -141,7 +143,7 @@ fn badge(app: App) -> impl Widget {
 /// Where an application stands on this server, or on this computer for
 /// applications that run inside Arcnix.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Status {
+pub(super) enum Status {
     Checking,
     Installing,
     Unknown,
@@ -172,6 +174,9 @@ impl Status {
 }
 fn status(s: &State, app: App) -> Status {
     let app_center = &s.software.app_center;
+    if let Some(user) = app.user_app {
+        return user_apps_ui::status(s, user);
+    }
     if app.local {
         return if s.pgadmin_component.installing() {
             Status::Installing
@@ -212,8 +217,12 @@ fn window(s: &State, app: App) -> Option<WorkspacePage> {
     };
     (s.connected && server_desktop::available_apps(s).contains(&page)).then_some(page)
 }
-/// Local applications are listed only where their window is offered.
+/// Local applications are listed only where their window is offered, and an account's own
+/// applications only where there is such an account.
 fn offered(s: &State, app: App) -> bool {
+    if let Some(user) = app.user_app {
+        return user_apps_ui::offered(s, user);
+    }
     !app.local || app.id == "pgadmin" && pgadmin_available(s)
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -221,8 +230,13 @@ enum Primary {
     Install,
     Open(WorkspacePage),
     Manage,
+    /// One of the account's own applications. It never goes through the system's installation.
+    User(user_apps::UserApp, user_apps::Action),
 }
 fn primary(s: &State, app: App) -> Primary {
+    if let Some(user) = app.user_app {
+        return Primary::User(user, user_apps_ui::decision(s, user).action);
+    }
     match (status(s, app), window(s, app)) {
         (_, Some(page)) if app.local => Primary::Open(page),
         (Status::Installed, Some(page)) => Primary::Open(page),
@@ -294,6 +308,15 @@ impl Ui {
             s.software.app_center.error.clear();
         });
     }
+    /// Asks every source again. None waits for another.
+    pub(crate) fn app_center_refresh_all(&self) {
+        for user in every_user_app() {
+            if self.state.with(|s| user_apps_ui::can_look(s, user)) {
+                user_apps_ui::look(self, user);
+            }
+        }
+        self.app_center_refresh();
+    }
     fn app_center_details(&self, id: &'static str) {
         self.state.revise(|s| {
             s.software.app_center.selected = Some(id);
@@ -357,17 +380,22 @@ fn primary_button(ui: Ui, app: App, class: &'static str) -> sapid::Button {
                 Primary::Open(_) => "Open",
                 Primary::Manage if app.local => "Details",
                 Primary::Manage => "Manage",
+                Primary::User(_, action) => user_apps_ui::action_label(action),
             }
             .to_owned()
         })))
         .enabled(state.map(move |s| match primary(s, app) {
             Primary::Install => can_install(s, app),
+            Primary::User(user, action) => user_apps_ui::can(s, user, action),
             _ => true,
         }))
         .on_press(move || match ui.state.with(|s| primary(s, app)) {
             Primary::Install => ui.install_catalog_app(app.id),
             Primary::Open(page) => ui.open_desktop_app(page),
-            Primary::Manage => ui.app_center_details(app.id),
+            Primary::Manage | Primary::User(_, user_apps::Action::Explain) => {
+                ui.app_center_details(app.id)
+            }
+            Primary::User(user, action) => user_apps_ui::run(&ui, user, action),
         })
 }
 fn status_text(state: Cage<State>, app: App, card: bool) -> impl Widget {
@@ -382,9 +410,13 @@ fn status_text(state: Cage<State>, app: App, card: bool) -> impl Widget {
                 );
             format!("{}{}", status.class(), if hidden { " hidden" } else { "" })
         }))
-        .content(i18n::bind(
-            state.map(move |s| status(s, app).label(app).to_owned()),
-        ))
+        .content(i18n::bind(state.map(move |s| {
+            match app.user_app {
+                Some(user) => user_apps_ui::status_label(s, user),
+                None => status(s, app).label(app),
+            }
+            .to_owned()
+        })))
 }
 fn card(ui: Ui, app: App) -> impl Widget {
     let state = ui.state;
@@ -412,7 +444,7 @@ fn card(ui: Ui, app: App) -> impl Widget {
     ))
 }
 fn can_install(s: &State, app: App) -> bool {
-    !app.local
+    app.scope() == user_apps::InstallScope::System
         && software_install_ui::can_change_software(s)
         && InstallSource::ALL
             .into_iter()
@@ -526,6 +558,14 @@ fn discover(ui: Ui) -> impl Widget {
                 .content(i18n::bind("No matching applications"))
         }),
     ))
+}
+fn every_user_app() -> impl Iterator<Item = user_apps::UserApp> {
+    catalog::APPS.iter().filter_map(|app| app.user_app)
+}
+fn can_refresh(s: &State) -> bool {
+    s.connected
+        && (s.software.app_center.pending.is_none()
+            || every_user_app().any(|user| user_apps_ui::can_look(s, user)))
 }
 fn nginx_window(s: &State) -> bool {
     s.connected && server_desktop::available_apps(s).contains(&WorkspacePage::Nginx)
@@ -836,6 +876,8 @@ fn detail(ui: Ui) -> impl Widget {
     .children(move |item| {
         let app = item.value.get();
         let website = app.website;
+        // Installed by the server's package sources, and managed as such.
+        let server = app.scope() == user_apps::InstallScope::System;
         col().class("app-center-detail").fill((
             text_action("Back", Icon::ChevronRight)
                 .class("button with-icon app-center-back")
@@ -856,7 +898,12 @@ fn detail(ui: Ui) -> impl Widget {
                 )),
                 // Installed server applications are managed per installation below.
                 when(
-                    state.map(move |s| primary(s, app) != Primary::Manage),
+                    state.map(move |s| {
+                        !matches!(
+                            primary(s, app),
+                            Primary::Manage | Primary::User(_, user_apps::Action::Explain)
+                        )
+                    }),
                     {
                         let ui = ui.clone();
                         move || primary_button(ui.clone(), app, "button primary app-center-primary")
@@ -866,8 +913,10 @@ fn detail(ui: Ui) -> impl Widget {
             when(Vary::Value(app.local), move || {
                 section("On this computer", local_installation(state, app))
             }),
+            app.user_app
+                .map(|user| section("For this account", user_apps_ui::details(ui.clone(), user))),
             when(
-                state.map(move |s| !app.local && status(s, app) == Status::Installed),
+                state.map(move |s| server && status(s, app) == Status::Installed),
                 {
                     let ui = ui.clone();
                     move || section("On this server", server_installations(ui.clone(), app))
@@ -875,7 +924,7 @@ fn detail(ui: Ui) -> impl Widget {
             ),
             when(
                 state.map(move |s| {
-                    !app.local && !matches!(status(s, app), Status::Checking | Status::Unknown)
+                    server && !matches!(status(s, app), Status::Checking | Status::Unknown)
                 }),
                 {
                     let ui = ui.clone();
@@ -994,6 +1043,26 @@ fn installed_identity(ui: Ui, value: Cage<Item>) -> impl Widget {
             }
         })
 }
+/// An installed application the catalog describes. It opens its page.
+fn catalog_identity(app: App, open: impl Fn() + 'static) -> impl Widget {
+    sapid::button()
+        .class("app-center-installed-open")
+        .name(app.name)
+        .label("")
+        .fill((
+            text()
+                .class(format!(
+                    "app-center-app-icon small app-center-color-{}",
+                    app.color
+                ))
+                .content(app.mark),
+            text().class("app-center-entry-name").content(app.name),
+            text()
+                .class("app-center-entry-detail subtle")
+                .content(i18n::bind(app.summary)),
+        ))
+        .on_press(open)
+}
 fn installed_local_apps(s: &State) -> impl Iterator<Item = App> + '_ {
     catalog::APPS.iter().copied().filter(|app| {
         app.local
@@ -1005,9 +1074,32 @@ fn installed_local_apps(s: &State) -> impl Iterator<Item = App> + '_ {
     })
 }
 
+/// The applications of this kind that are there for the account, as the last search found them.
+fn installed_user_apps(s: &State) -> impl Iterator<Item = App> + '_ {
+    catalog::APPS.iter().copied().filter(|app| {
+        app.user_app
+            .is_some_and(|user| user_apps_ui::decision(s, user).status.installed())
+            && offered(s, *app)
+            && format!("{} {}", app.name, i18n::translate(app.summary))
+                .to_lowercase()
+                .contains(&s.software.app_center.query.to_lowercase())
+    })
+}
+
+/// How many rows Installed has. Empty while no source has answered.
+fn installed_count(s: &State) -> String {
+    let user = installed_user_apps(s).count();
+    if s.software.app_center.inventory.is_none() && user == 0 {
+        String::new()
+    } else {
+        (items(s).len() + installed_local_apps(s).count() + user).to_string()
+    }
+}
+
 fn installed_page(ui: Ui) -> impl Widget {
     let state = ui.state;
     let refresh = ui.clone();
+    let user = ui.clone();
     let local = ui.clone();
     col().class("app-center-installed").fill((
         row().class("app-center-inventory-toolbar").fill((
@@ -1015,13 +1107,9 @@ fn installed_page(ui: Ui) -> impl Widget {
                 text()
                     .class("section-title")
                     .content(i18n::bind("Installed applications")),
-                text().class("app-center-count").content(state.map(|s| {
-                    if s.software.app_center.inventory.is_none() {
-                        String::new()
-                    } else {
-                        (items(s).len() + installed_local_apps(s).count()).to_string()
-                    }
-                })),
+                text()
+                    .class("app-center-count")
+                    .content(state.map(installed_count)),
             )),
             sapid::checkbox()
                 .class("preference-check")
@@ -1031,14 +1119,53 @@ fn installed_page(ui: Ui) -> impl Widget {
                     state.revise(|s| s.software.app_center.all_packages = v)
                 }),
             icon_action("Refresh installed applications", Icon::Refresh)
-                .enabled(state.map(|s| s.connected && s.software.app_center.pending.is_none()))
-                .on_press(move || refresh.app_center_refresh()),
+                .enabled(state.map(can_refresh))
+                .on_press(move || refresh.app_center_refresh_all()),
         )),
         when(
             state.map(|s| s.software.app_center.pending.is_some()),
             move || text().class("subtle").content(i18n::bind("Loading…")),
         ),
+        // Each source answers for itself: one that fails hides nothing the others found.
+        when(
+            state.map(|s| {
+                let app_center = &s.software.app_center;
+                app_center.inventory.is_none()
+                    && app_center.pending.is_none()
+                    && installed_user_apps(s).next().is_some()
+            }),
+            || {
+                text().class("subtle").content(i18n::bind(
+                    "Only applications found for this account are listed. System packages, projects and containers were not loaded.",
+                ))
+            },
+        ),
         col().class("app-center-inventory-list").fill((
+            each(state.map(|s| installed_user_apps(s).collect::<Vec<_>>()))
+                .key(|a| a.id)
+                .children(move |item| {
+                    let app = item.value.get();
+                    let details = user.clone();
+                    let read = move |read: fn(&State, user_apps::UserApp) -> String| {
+                        state.map(move |s| {
+                            app.user_app.map(|user| read(s, user)).unwrap_or_default()
+                        })
+                    };
+                    row().class("app-center-installed-row").fill((
+                        catalog_identity(app, move || details.app_center_details(app.id)),
+                        text()
+                            .class("app-center-source-badge")
+                            .content(i18n::bind(read(|s, user| {
+                                user_apps_ui::source(s, user).to_owned()
+                            }))),
+                        text()
+                            .class("app-center-installed-version subtle")
+                            .content(i18n::bind(read(user_apps_ui::installed_note))),
+                        row()
+                            .class("app-center-installed-actions")
+                            .fill(primary_button(user.clone(), app, "button app-center-open")),
+                    ))
+                }),
             each(state.map(items)).key(Item::key).children({
                 let ui = ui.clone();
                 move |item| {
@@ -1062,23 +1189,7 @@ fn installed_page(ui: Ui) -> impl Widget {
                     let app = item.value.get();
                     let details = local.clone();
                     row().class("app-center-installed-row").fill((
-                        sapid::button()
-                            .class("app-center-installed-open")
-                            .name(app.name)
-                            .label("")
-                            .fill((
-                                text()
-                                    .class(format!(
-                                        "app-center-app-icon small app-center-color-{}",
-                                        app.color
-                                    ))
-                                    .content(app.mark),
-                                text().class("app-center-entry-name").content(app.name),
-                                text()
-                                    .class("app-center-entry-detail subtle")
-                                    .content(i18n::bind(app.summary)),
-                            ))
-                            .on_press(move || details.app_center_details(app.id)),
+                        catalog_identity(app, move || details.app_center_details(app.id)),
                         text()
                             .class("app-center-source-badge")
                             .content(i18n::bind("This computer")),
@@ -1097,6 +1208,7 @@ fn installed_page(ui: Ui) -> impl Widget {
                     && s.software.app_center.inventory.is_some()
                     && items(s).is_empty()
                     && installed_local_apps(s).next().is_none()
+                    && installed_user_apps(s).next().is_none()
             }),
             move || {
                 text()
@@ -1173,8 +1285,8 @@ pub(crate) fn page(ui: Ui) -> impl Widget {
                     search.software_installed();
                 }),
             icon_action("Refresh installed applications", Icon::Refresh)
-                .enabled(state.map(|s| s.connected && s.software.app_center.pending.is_none()))
-                .on_press(move || refresh.app_center_refresh()),
+                .enabled(state.map(can_refresh))
+                .on_press(move || refresh.app_center_refresh_all()),
         )),
         text()
             .class("error app-center-error")
@@ -1254,6 +1366,69 @@ mod tests {
             ["redis"]
         );
         assert!(in_category(&s, Some(Category::Web)).is_empty());
+    }
+
+    /// The whole journey of an account's own application in App Center, for an account that may
+    /// not use sudo and while the server's own software can't be read.
+    #[test]
+    fn an_accounts_own_application_needs_no_inventory_and_no_sudo() {
+        use user_apps::Action;
+        use user_apps_ui::tests::found;
+        const USER: user_apps::UserApp = user_apps::UserApp::Octoscode;
+
+        let octoscode = catalog::get("octoscode").unwrap();
+        let mut s = state();
+        assert!(!offered(&s, octoscode), "no server, no account");
+        s.connected = true;
+        assert!(!offered(&s, octoscode), "it may be a Windows server");
+        s.server_apps.applications.host = Some(arcnix_core::connection::host::HostOs::Linux);
+        let listed = |s: &State| {
+            in_category(s, Some(Category::Development))
+                .iter()
+                .any(|app| app.id == "octoscode")
+        };
+        if !octoscode_ui::AVAILABLE {
+            s.octoscode_discovery.answer_for_test(found(true, true));
+            assert!(!listed(&s) && installed_user_apps(&s).next().is_none());
+            assert_eq!(installed_count(&s), "");
+            return;
+        }
+        s.software.app_center.error = "Permission denied".into();
+        assert!(listed(&s));
+        for query in ["octoscode", "AI", "coding"] {
+            s.software.app_center.query = query.into();
+            assert!(listed(&s), "{query}");
+        }
+        s.software.app_center.query.clear();
+        s.software.app_center.compose_only = true;
+        assert!(!listed(&s));
+        s.software.app_center.compose_only = false;
+
+        assert!(status(&s, octoscode) == Status::Unknown);
+        assert!(primary(&s, octoscode) == Primary::User(USER, Action::Look));
+        s.octoscode_discovery.answer_for_test(found(false, false));
+        assert!(status(&s, octoscode) == Status::Missing);
+        assert!(primary(&s, octoscode) == Primary::User(USER, Action::ReviewInstallation));
+        assert!(user_apps_ui::can(&s, USER, Action::ReviewInstallation));
+        // Not by way of the system's installation, whose own checks stay as they are.
+        assert!(!can_install(&s, octoscode) && !software_install_ui::can_change_software(&s));
+        assert_eq!(installed_count(&s), "");
+        // Octos alone is not an application here.
+        s.octoscode_discovery.answer_for_test(found(false, true));
+        assert_eq!(installed_count(&s), "");
+
+        s.octoscode_discovery.answer_for_test(found(true, true));
+        assert!(status(&s, octoscode) == Status::Installed);
+        assert!(primary(&s, octoscode) == Primary::User(USER, Action::Open));
+        assert_eq!(installed_count(&s), "1");
+        s.software.app_center.query = "redis".into();
+        assert_eq!(installed_user_apps(&s).count(), 0);
+        s.software.app_center.query.clear();
+        s.octoscode_discovery.answer_for_test(found(true, false));
+        assert!(status(&s, octoscode) == Status::Unavailable);
+        assert_eq!(installed_count(&s), "1", "there, and in need of Octos");
+        s.local_desktop = Some(crate::local_desktop::Target::Native);
+        assert!(!offered(&s, octoscode));
     }
 
     #[test]

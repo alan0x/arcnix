@@ -4869,12 +4869,55 @@ Arcnix 会将此命令输入新的终端标签页。在其中按 Enter 键即可
 请输入以 / 开头的完整文件夹路径	Enter the folder's full path, starting with /
 Octoscode 响应无效	Invalid Octoscode response
 Arcnix 可以在此账号的主文件夹中为其安装缺少的程序。它们是发布者在 GitHub 上发布的固定版本，并会与脚本中的 SHA-256 摘要核对。此服务器最多下载 110 MB。	Arcnix can install the missing programs for this account, in its home folder. They are fixed versions from the publisher's releases on GitHub, checked against the SHA-256 digests in the script. This server downloads up to 110 MB.
-该脚本不需要管理员权限，不启动服务，不更改 shell 配置文件，也不替换任何内容。它不会设置 AI 服务商密钥。	The script needs no administrator access, starts no service, changes no shell profile and replaces nothing. It does not set up an AI provider key.
-请先阅读脚本。Arcnix 会将其保存为主文件夹中的私有文件，并在新的终端标签页中输入一行命令。该命令会先检查文件是否仍为此脚本，然后运行它。在其中按 Enter 键进行安装，然后重新打开此对话框。	Read the script first. Arcnix saves it as a private file in the home folder and types a line into a new terminal tab. The line checks that the file is still this script, then runs it. Press Enter there to install, then open this dialog again.
+该脚本不需要管理员权限，不启动服务，不更改 shell 配置文件，也不替换任何程序或它不认识的文件。它不会设置 AI 服务商密钥。它会在 ~/.arcnix/user-apps/octoscode 中记录所安装的文件，以便 Arcnix 日后将它们与其他文件区分开。	The script needs no administrator access, starts no service, changes no shell profile and replaces no program and no file it does not know. It does not set up an AI provider key. It leaves a record of the files it installed in ~/.arcnix/user-apps/octoscode, so that Arcnix can tell them from others later.
+请先阅读脚本。Arcnix 会将其保存为主文件夹中的私有文件，并在新的终端标签页中输入一行命令。该命令会先检查文件是否仍为此脚本，然后运行它。在其中按 Enter 键进行安装，然后在应用中心选择“重新查找”。	Read the script first. Arcnix saves it as a private file in the home folder and types a line into a new terminal tab. The line checks that the file is still this script, then runs it. Press Enter there to install, then choose Look again in App Center.
 Arcnix 没有适用于此系统的 Octoscode 安装方式。请按照发布者的说明在服务器上安装。	Arcnix has no Octoscode installation for this system. Install it on the server as its publisher describes.
 Arcnix 无法在此安装缺少的程序：已发布的软件包需要更新的系统，例如 Ubuntu 24.04 或 Debian 13。	Arcnix cannot install the missing programs here: the published packages need a newer system, such as Ubuntu 24.04 or Debian 13.
 查看安装脚本	Review installation
 放入终端	Put in terminal
 正在检查版本…	Checking the versions…
-Arcnix 尚未运行这些程序。“检查版本”会将它们各运行一次，且只使用 --version。	Arcnix has not run these programs. Check versions runs each of them once, with --version only.
 检查版本	Check versions
+脚本显示后，此账号中的程序发生了变化。请重新查看安装脚本。	What this account has changed since the script was shown. Review the installation again.
+脚本已保存在服务器上，尚未运行任何内容。“放入终端”会输入运行它的命令。	The script is saved on the server, and nothing has run yet. Put in terminal types the line that runs it.
+服务器终端中的 AI 编程助手	AI coding agent in the server's terminal
+阅读和修改代码 · 执行命令 · 运行测试	Read and change code · Run commands · Run tests
+Octoscode 是带终端界面的编程助手。它在服务器上的项目文件夹中工作：阅读和修改代码、执行命令、运行测试，并拥有你当前登录账号的权限。它独立于 Copilot，有自己的 AI 服务商、密钥、权限和对话。	Octoscode is a coding agent with a terminal interface. It works in a project folder on the server: it reads and changes code, runs commands and runs tests, with the rights of the account you are signed in with. It is separate from Copilot, with its own AI provider, key, permissions and conversations.
+新的终端标签页。在其中按 Enter 键后才会启动。	A new terminal tab. It starts when you press Enter there.
+在 Octoscode 中单独设置，其密钥保存在此服务器上。不与 Copilot 共用服务商、密钥、批准或对话。	Set up in Octoscode, with a key of its own that stays on this server. Copilot's provider, key, approvals and conversations are not shared with it.
+发布者的 GitHub 发布版本，由此服务器下载。	The publisher's releases on GitHub, downloaded by this server.
+在 Arcnix 之外安装。Arcnix 可以打开它，但不会更新或移除它。	Installed outside Arcnix. Arcnix can open it, and does not update or remove it.
+安装命令已放入终端标签页，在其中按 Enter 键后才会运行。完成后，请选择“重新查找”。如果没有运行，可以删除它在主文件夹中留下的 ~/.arcnix-octoscode.* 文件。	The installation is in a terminal tab and runs once you press Enter there. When it is done, choose Look again. If you did not run it, you can delete the file ~/.arcnix-octoscode.* it left in the home folder.
+此账号有一个安装仍在运行，或曾被中断。如果没有正在运行的安装，请先在服务器上移除文件夹 ~/.arcnix/user-apps/octoscode/lock，然后再安装。	An installation is still running for this account, or was cut off. If none is running, remove the folder ~/.arcnix/user-apps/octoscode/lock on the server before installing again.
+尚未检查	Not checked yet
+缺少 Octos	Octos is missing
+Octos 版本过旧	Octos is too old
+版本未检查	Version not checked
+版本 {version} · {path}	Version {version} · {path}
+未安装。Arcnix 会将版本 {version} 安装到 {path}。	Not installed. Arcnix installs version {version} in {path}.
+当前账号	For this account
+账号权限	Its rights
+启动位置	Opens in
+Octos（所需依赖）	Octos, which it needs
+此账号	This account
+系统要求	Requirements
+AI 服务商	AI provider
+当前 SSH 账号，无需 sudo。	Current SSH account. No sudo required.
+当前 SSH 账号。	Current SSH account.
+当前 SSH 账号可以使用。在 Arcnix 之外安装。	Available to the current SSH account. Installed outside Arcnix.
+当前 SSH 账号可以使用。	Available to the current SSH account.
+找到了 Arcnix 的安装记录。已安装的文件尚未核对。	An Arcnix installation record was found. The installed files have not been verified yet.
+已安装的文件与 Arcnix 的安装记录一致。	The installed files match the Arcnix installation record.
+已安装的文件与安装记录不同。Arcnix 不会管理此安装。	The installed files differ from the installation record. Arcnix will not manage this installation.
+存在此版本的 Arcnix 无法识别的安装记录。Arcnix 不会管理此安装。	There is an installation record that this version of Arcnix does not recognize. Arcnix will not manage this installation.
+安装未完成	Installation unfinished
+Arcnix 之外	Outside Arcnix
+安装范围	Installation scope
+安装给	Installed for
+可用范围	Availability
+仅列出为此账号找到的应用。系统软件包、项目和容器未加载。	Only applications found for this account are listed. System packages, projects and containers were not loaded.
+x86-64 或 ARM64 Linux，glibc {glibc} 或更高版本，以及 {space} MB 可用空间。	Linux on x86-64 or ARM64 with glibc {glibc} or later, and {space} MB of free space.
+以下程序：curl 或 wget，以及 tar 和 xz。	These programs: curl or wget, tar and xz.
+以下程序：curl 或 wget，以及 tar 和 gzip。	These programs: curl or wget, tar and gzip.
+以下程序：curl 或 wget，以及 tar、gzip 和 xz。	These programs: curl or wget, tar, gzip and xz.
+Arcnix 尚未运行这些程序。“检查版本”会对每个程序各运行一次，仅使用 --version，并将 Arcnix 有记录的文件与记录核对。	Arcnix has not run these programs. Check versions runs each of them once, with --version only, and compares the files Arcnix has a record for.
+此服务器上的文件夹 ~/.arcnix/user-apps/octoscode 含有此版本的 Arcnix 无法识别的内容，或者不是此账号的普通文件夹。Arcnix 会保持原样，在你查看并移走这些内容之前不提供安装。	The folder ~/.arcnix/user-apps/octoscode on this server holds something this version of Arcnix does not recognize, or is not a plain folder of this account. Arcnix leaves it as it is, and offers no installation until you have looked at it and moved it away.

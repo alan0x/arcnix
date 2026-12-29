@@ -1,5 +1,19 @@
 # 0.1 Validation Log
 
+## Octoscode in App Center, M1 (2026-12-29)
+
+Octoscode moved from a permanent terminal button to App Center, behind the `octoscode` feature, which stays off in every release. Checked with automated tests on macOS ARM64, and against a real server: a disposable Ubuntu 24.04 ARM64 virtual machine with OpenSSH.
+
+- **Core.** 981 tests pass. The search, the comparison of files and the installation run as real shell scripts with stand-ins for the downloads: records are written last, a second installation at the same time is refused, and changed files are no longer taken for Arcnix's own.
+- **Records that are there already. Found in review, fixed:** the script replaced whatever was where its record goes. Now eleven kinds of unknown records, and a folder, links and a pipe in their place, stay as they are and stop the installation before it downloads; so do the folders on the way when they are links, files or open to everyone. A record that can't be put back is kept and named. The new test also found that a record with an empty installation name passed as Arcnix's own.
+- **Desktop.** 380 tests pass without features, 382 with `octoscode`, 387 with the three released Copilot features and 389 with all four. They cover two accounts of one server, answers that come late, twice or after a disconnect, a full set of tabs, a script whose plan changed, Windows and unknown servers, and App Center for an account without sudo while the inventory is awaited or failed. Without the feature nothing is listed and nothing is asked of the server.
+- **Pages.** App Center's page, Installed and both dialogs were rendered from the real widgets and styles in headless Chromium, in English and Chinese, 480 and 1200 pixels wide, with long paths. Found and fixed: the dialog's four buttons were cut off in a narrow window. This is not the running app: its window, focus and live updates were not looked at.
+- **Release configuration.** `tools/test_release_targets.py` passes and still classifies `octoscode` as not released.
+- **Searches and version checks. Found in review, fixed:** a version check's answer cleared a failed search, and could stand in for the fresh search that opening asks for, so **Open in terminal** came back with old paths. Both cases have tests, which failed before.
+- **On the real server.** Accounts without sudo, over SSH with passwords; the published packages, downloaded there. `octoscode_vm.rs` (2 tests): the script is saved privately and as shown, installs, records, refuses unknown records and changed scripts, and is taken back when it can't finish. `terminal_worker_tests.rs`: the line runs in a real terminal, and Octoscode starts there with its stand-in for a model. `the_dialog_works_with_a_real_server` in `octoscode_ui.rs` presses the dialog's buttons and has the server answer: review, the line typed and not run, the installation, the search after it, a check, opening during a check after the program was moved away, and a second account that sees none of it. Each leaves the accounts as they were.
+- **An installation cut off.** On the same server, Ctrl-C and a closed connection during the download left nothing behind. Found and fixed: when the script's output was piped to something that ended, its folder and lock stayed.
+- **Not tested:** the running app's window, in either language; an x86-64 server; a real macOS or Windows server; Octoscode with a provider key. The checks of 2026-12-23 below were made with the earlier script.
+
 ## Terminal assistant in 0.8.0 (2026-12-25)
 
 Investigate was removed on all platforms. Ask and Explain still use the configured AI provider. Only Macs with Apple silicon receive read-only Copilot in this release. The other platforms have no built-in agent for server diagnosis.
