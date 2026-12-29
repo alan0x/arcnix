@@ -4923,5 +4923,6 @@ Arcnix 尚未运行这些程序。“检查版本”会对每个程序各运行�
 此服务器上的文件夹 ~/.arcnix/user-apps/octoscode 含有此版本的 Arcnix 无法识别的内容，或者不是此账号的普通文件夹。Arcnix 会保持原样，在你查看并移走这些内容之前不提供安装。	The folder ~/.arcnix/user-apps/octoscode on this server holds something this version of Arcnix does not recognize, or is not a plain folder of this account. Arcnix leaves it as it is, and offers no installation until you have looked at it and moved it away.
 正在检查此服务器上的文件夹…	Checking the folder on this server…
 此账号无法打开该文件夹：文件夹不存在，或访问被拒绝。未启动任何内容。请选择其他文件夹。	This account cannot open that folder: it is not there, or access is denied. Nothing was started. Choose another folder.
+文件夹路径过长，或含有制表符等不可见字符。	The folder's path is too long, or has a character in it that does not show, such as a tab.
 终端未报告当前所在的文件夹，因此 Octoscode 将从主文件夹启动。若要从其他文件夹启动，请输入其路径。	The terminal did not say which folder it is in, so Octoscode will start in the home folder. Enter another one to start there.
 在此文件夹中打开 Octoscode	Open Octoscode in this folder

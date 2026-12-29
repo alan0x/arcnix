@@ -578,8 +578,10 @@ fn a_command_tab_starts_only_in_its_folder() -> anyhow::Result<()> {
             }
         }
     };
-    let folder = "/var/tmp/arcnix 商城 it's";
-    let quoted = arcnix_core::automation::remote_tasks::quote(folder);
+    // Without the space at the end it is another folder, which is there too.
+    let folder = "/var/tmp/arcnix 商城 it's ";
+    let quoted = [folder, folder.trim_end()].map(arcnix_core::automation::remote_tasks::quote);
+    let quoted = quoted.join(" ");
     let gone = format!("{folder}/gone");
     let resume = |id: u64, directory: &str, only_there| Term::Resume {
         id,

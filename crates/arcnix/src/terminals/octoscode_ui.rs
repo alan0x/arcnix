@@ -52,6 +52,8 @@ const PLAN_CHANGED: &str =
     "What this account has changed since the script was shown. Review the installation again.";
 const CHECKING_FOLDER: &str = "Checking the folder on this server…";
 const NO_FOLDER: &str = "This account cannot open that folder: it is not there, or access is denied. Nothing was started. Choose another folder.";
+const BAD_FOLDER: &str =
+    "The folder's path is too long, or has a character in it that does not show, such as a tab.";
 const FOLDER_UNKNOWN: &str = "The terminal did not say which folder it is in, so Octoscode will start in the home folder. Enter another one to start there.";
 const SAVED: &str = "The script is saved on the server, and nothing has run yet. Put in terminal types the line that runs it.";
 
@@ -140,9 +142,9 @@ struct Start {
 /// One opening of the dialog.
 #[derive(Clone, Default)]
 pub(crate) struct View {
+    /// The folder to start in, exactly as it is shown: it is checked, compared and opened as it
+    /// is. Only an empty one means the home folder.
     directory: String,
-    /// The folder the dialog was opened for. As long as it is not edited, it is used as it is.
-    given: Option<String>,
     /// It was asked for where a folder is expected, and that one is not known.
     unknown: bool,
     /// What is to be opened, until its folder is known to be there.
@@ -235,7 +237,7 @@ fn checking_folder(s: &State) -> bool {
 
 /// Whether to say that it starts in the home folder because the terminal's is not known.
 fn folder_unknown(s: &State) -> bool {
-    s.octoscode.unknown && s.octoscode.directory.trim().is_empty()
+    s.octoscode.unknown && s.octoscode.directory.is_empty()
 }
 
 /// Whether the script under review may be saved or its line typed: not while, or after, a search
@@ -253,20 +255,27 @@ fn command(s: &State) -> Option<String> {
     s.octoscode_discovery.found.as_ref()?.command().ok()
 }
 
-/// The folder to start in; `Err` when what was typed is not one.
-fn directory(s: &State) -> Result<Option<String>, &'static str> {
-    let view = &s.octoscode;
-    let folder = if view.given.as_ref() == Some(&view.directory) {
-        &view.directory
-    } else {
-        view.directory.trim()
-    };
+/// The folder to start in, as it is shown; `Err` when that is none. Nothing is cleaned up: a space
+/// at the end is part of a folder's name, and without it the path is another folder's.
+fn directory(s: &State) -> Result<Option<&str>, &'static str> {
+    let folder = &*s.octoscode.directory;
     if folder.is_empty() {
         Ok(None)
     } else if terminal::directory_supported(folder) {
-        Ok(Some(folder.to_owned()))
+        Ok(Some(folder))
+    } else if folder.starts_with('/') {
+        Err(BAD_FOLDER)
     } else {
         Err("Enter the folder's full path, starting with /")
+    }
+}
+
+/// Another folder was typed. An answer about the one before opens nothing any more, also when that
+/// one is typed again.
+fn edit_directory(s: &mut State, directory: String) {
+    if s.octoscode.directory != directory {
+        s.octoscode.directory = directory;
+        s.octoscode.start = None;
     }
 }
 
@@ -372,14 +381,13 @@ impl Ui {
     /// Opens the dialog that starts it. The folder is the one it was asked for in: what happens
     /// elsewhere meanwhile does not change it.
     pub(crate) fn open_octoscode(&self, folder: impl Into<Folder>) {
-        let (given, unknown) = match folder.into() {
-            Folder::Home => (None, false),
-            Folder::Unknown => (None, true),
-            Folder::At(directory) => (Some(directory), false),
+        let (directory, unknown) = match folder.into() {
+            Folder::Home => (String::new(), false),
+            Folder::Unknown => (String::new(), true),
+            Folder::At(directory) => (directory, false),
         };
         self.show_octoscode(View {
-            directory: given.clone().unwrap_or_default(),
-            given,
+            directory,
             unknown,
             ..View::default()
         });
@@ -473,7 +481,7 @@ impl Ui {
                 s.dialog_error = terminal::tab_limit_message();
                 return None;
             }
-            match directory(s) {
+            match directory(s).map(|directory| directory.map(str::to_owned)) {
                 Ok(directory) => {
                     s.dialog_error.clear();
                     Some((command(s)?, directory))
@@ -512,7 +520,7 @@ impl Ui {
             // Only what is shown is opened. If it was edited meanwhile, the person asks again.
             let same = showing(s)
                 && ready(s)
-                && directory(s).as_ref() == Ok(&Some(start.directory.clone()))
+                && directory(s) == Ok(Some(&start.directory))
                 && command(s).as_ref() == Some(&start.command);
             Some(same.then_some(start))
         });
@@ -803,11 +811,7 @@ fn body(ui: &Ui) -> impl Widget + use<> {
                     "Folder to start in (empty for the home folder)",
                     &ui,
                     |s| s.octoscode.directory.clone(),
-                    |s, value| {
-                        s.octoscode.directory = value;
-                        // It was about the folder that is no longer shown.
-                        s.dialog_error.clear();
-                    },
+                    edit_directory,
                 ),
                 when(state.map(folder_unknown), || {
                     text().class("hint").content(i18n::bind(FOLDER_UNKNOWN))
@@ -972,7 +976,7 @@ mod tests {
             assert!(showing(s) && !s.dialog_error.is_empty(), "not a full path");
             assert_eq!(s.terminal.session_count(), 0);
         });
-        state.revise(|s| s.octoscode.directory = " /srv/my project ".into());
+        state.revise(|s| s.octoscode.directory = "/srv/my project ".into());
         bench.press("Open in terminal");
         state.with(|s| assert!(showing(s) && s.terminal.session_count() == 0));
         assert!(has(&bench, CHECKING_FOLDER) && !bench.offers("Open in terminal"));
@@ -982,7 +986,7 @@ mod tests {
             assert_eq!(s.terminal.session_count(), 1);
             assert_eq!(
                 s.terminal.staged(),
-                (command, Some("/srv/my project"), false),
+                (command, Some("/srv/my project "), false),
                 "typed, not submitted"
             );
         });
@@ -1400,19 +1404,145 @@ mod tests {
         });
     }
 
-    /// The folder it was opened for is used exactly; one that is typed is cleaned up.
     #[test]
-    fn the_given_folder_is_not_rewritten() {
-        let bench = Bench::new();
-        bench.mount(col().fill((body(&bench.ui), row().fill(buttons(&bench.ui)))));
+    fn m2_review_edited_folder_preserves_its_last_space() {
+        let bench = bench(installed());
         let _worker = worker(&bench);
-        let folder = "/srv/商城 it's ";
-        bench.ui.open_octoscode(Some(folder.into()));
-        answer(&bench, Ok(installed()));
+        let state = bench.ui.state;
+        state.revise(|s| s.octoscode.directory = "/srv/shop ".into());
         bench.press("Open in terminal");
         folder_answer(&bench, Ok(Reply::TerminalDirectory(true)));
+        state.with(|s| assert_eq!(s.terminal.staged().1, Some("/srv/shop ")));
+    }
+
+    #[test]
+    fn m2_review_changed_folder_drops_pending_reply() {
+        let bench = bench(installed());
+        let _worker = worker(&bench);
         let state = bench.ui.state;
-        state.with(|s| assert_eq!(s.terminal.staged().1, Some(folder)));
+        state.revise(|s| s.octoscode.directory = "/srv/shop".into());
+        bench.press("Open in terminal");
+        state.revise(|s| s.octoscode.directory.push(' '));
+        folder_answer(&bench, Ok(Reply::TerminalDirectory(true)));
+        state.with(|s| {
+            assert_eq!(s.terminal.session_count(), 0, "the old path was approved");
+            assert!(showing(s));
+        });
+    }
+
+    #[test]
+    fn m2_review_rejects_trailing_control_character() {
+        let bench = bench(installed());
+        let asked = worker(&bench);
+        let state = bench.ui.state;
+        state.revise(|s| s.octoscode.directory = "/srv/shop\t".into());
+        bench.press("Open in terminal");
+        assert_eq!(asked(), 0, "invalid folder submitted to the worker");
+        state.with(|s| assert!(showing(s) && !s.dialog_error.is_empty()));
+    }
+
+    /// The folder is asked for and opened exactly as it is shown, whether an entry gave it or it
+    /// was typed, and one that is none is refused before the server is asked.
+    #[test]
+    fn the_folder_is_never_rewritten() {
+        let shown = |folder: &str, typed: bool| {
+            let bench = Bench::new();
+            bench.mount(col().fill((body(&bench.ui), row().fill(buttons(&bench.ui)))));
+            let (requests, kept) = crate::worker::request_channel();
+            let state = bench.ui.state;
+            state.revise(|s| s.worker = Some((1, requests)));
+            if typed {
+                bench.ui.open_octoscode(Some("/srv/shop".into()));
+            } else {
+                bench.ui.open_octoscode(Some(folder.into()));
+            }
+            answer(&bench, Ok(installed()));
+            if typed {
+                assert!(bench.enters(folder));
+            }
+            state.with(|s| assert_eq!(s.octoscode.directory, folder));
+            bench.press("Open in terminal");
+            let asked = kept
+                .try_iter()
+                .find_map(|(request, _)| match request.action {
+                    Action::ServerApps(AppAction::TerminalDirectory(folder)) => Some(folder),
+                    _ => None,
+                });
+            (bench, asked)
+        };
+        for typed in [false, true] {
+            for folder in [
+                "/srv/商城 it's ",
+                "/srv/shop ",
+                "/srv/ shop",
+                "/srv/shop\u{a0}",
+                "/srv/shop/",
+                "/ ",
+            ] {
+                let (bench, asked) = shown(folder, typed);
+                assert_eq!(asked.as_deref(), Some(folder));
+                folder_answer(&bench, Ok(Reply::TerminalDirectory(true)));
+                let state = bench.ui.state;
+                state.with(|s| assert_eq!(s.terminal.staged().1, Some(folder)));
+            }
+            let long = format!("/{}", "x".repeat(16 * 1024));
+            let relative = "Enter the folder's full path, starting with /";
+            for (folder, why) in [
+                (" ", relative),
+                (" /srv/shop", relative),
+                ("srv/shop", relative),
+                ("/srv/shop\t", BAD_FOLDER),
+                ("/srv/shop\u{7f}", BAD_FOLDER),
+                (&*long, BAD_FOLDER),
+            ] {
+                let (bench, asked) = shown(folder, typed);
+                assert_eq!(asked, None, "{folder:?}");
+                let state = bench.ui.state;
+                state.with(|s| {
+                    assert!(showing(s) && s.dialog_error == why, "{folder:?}");
+                    assert_eq!(s.terminal.session_count(), 0);
+                });
+                assert!(bench.offers("Open in terminal"), "it can be corrected");
+            }
+        }
+        // Only an empty field is the home folder, for which there is nothing to ask.
+        let (bench, asked) = shown("", true);
+        let state = bench.ui.state;
+        state.with(|s| assert_eq!((asked, s.terminal.staged().1), (None, None)));
+        state.with(|s| assert_eq!(s.terminal.session_count(), 1));
+    }
+
+    /// Any edit ends the check that is under way, also one that brings the same folder back. What
+    /// the server says of it later opens nothing, and the person can ask again at once.
+    #[test]
+    fn an_edit_ends_the_check_of_the_folder() {
+        for edits in [&["/srv/shop "][..], &["/srv/shop ", "/srv/shop"], &[""]] {
+            for late in [Ok(true), Ok(false), Err("Timed out")] {
+                let bench = bench(installed());
+                let asked = worker(&bench);
+                let state = bench.ui.state;
+                assert!(bench.enters("/srv/shop"));
+                bench.press("Open in terminal");
+                assert!(has(&bench, CHECKING_FOLDER) && !bench.offers("Open in terminal"));
+                let serial = state.with(|s| s.octoscode.start.as_ref().unwrap().pending.unwrap());
+                for edit in edits {
+                    assert!(bench.enters(edit));
+                }
+                assert!(!has(&bench, CHECKING_FOLDER) && bench.offers("Open in terminal"));
+                let late = late.map(Reply::TerminalDirectory).map_err(str::to_owned);
+                let server = Some("server-1".to_owned());
+                let ui = &bench.ui;
+                ui.session_server_app_reply(&Target::Active, &server, serial, late);
+                state.with(|s| {
+                    assert!(showing(s) && s.dialog_error.is_empty());
+                    assert_eq!(s.terminal.session_count(), 0);
+                    assert_eq!(s.octoscode.directory, *edits.last().unwrap());
+                });
+                asked();
+                bench.press("Open in terminal");
+                assert_eq!(asked(), usize::from(edits != [""]));
+            }
+        }
     }
 
     /// The server's answer about the folder, on the way every answer takes.
@@ -1749,6 +1879,7 @@ mod tests {
             CHECKING_FOLDER,
             NO_FOLDER,
             FOLDER_UNKNOWN,
+            BAD_FOLDER,
             UNFINISHED,
             RECORDS,
             "Review installation",
@@ -2035,10 +2166,13 @@ mod tests {
                 assert!(showing(s) && s.terminal.session_count() == 1);
             });
         }
-        let project = "/home/denied/arcnix 商城 it's";
-        let quoted = arcnix_core::automation::remote_tasks::quote(project);
+        // Two folders that differ in a space at the end: the one that is shown gets the tab.
+        let project = "/home/denied/arcnix 商城 it's ";
+        let quoted =
+            [project, project.trim_end()].map(arcnix_core::automation::remote_tasks::quote);
+        let quoted = quoted.join(" ");
         first.exec(&format!("mkdir {quoted}"))?;
-        state.revise(|s| s.octoscode.directory = project.into());
+        assert!(bench.enters(project));
         bench.press("Open in terminal");
         front(&first);
         first.exec(&format!("rmdir {quoted}"))?;

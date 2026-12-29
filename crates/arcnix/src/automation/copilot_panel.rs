@@ -3967,6 +3967,8 @@ pub(crate) mod tests {
         _root: tempfile::TempDir,
     }
 
+    type Field = (glory::render::NodeId, glory::render::Purpose, u64);
+
     impl Bench {
         /// The panel shows the conversation `S1` of the server `server-1`.
         pub(crate) fn new() -> Self {
@@ -4125,18 +4127,31 @@ pub(crate) mod tests {
 
         /// Types into the password field, if one shows.
         pub(crate) fn types(&self, text: &str) -> bool {
-            let field = self.visible().into_iter().find_map(|id| {
-                let tree = self.renderer.tree();
-                match tree.node(id).unwrap().descriptor.view().props {
-                    glory::render::Props::Input(input)
-                        if input.purpose == glory::render::Purpose::Password =>
-                    {
-                        Some((id, input.revision))
-                    }
+            let mut fields = self.fields();
+            fields.retain(|(_, purpose, _)| *purpose == glory::render::Purpose::Password);
+            self.fills(fields.first(), text)
+        }
+
+        /// Replaces the text of the last field: that of the widget that was mounted last.
+        pub(crate) fn enters(&self, text: &str) -> bool {
+            self.fills(self.fields().last(), text)
+        }
+
+        /// The fields that show, with the revision of the text in them.
+        fn fields(&self) -> Vec<Field> {
+            let visible = self.visible();
+            let tree = self.renderer.tree();
+            let fields = visible.into_iter().filter_map(|id| {
+                match &tree.node(id).unwrap().descriptor.view().props {
+                    glory::render::Props::Input(input) => Some((id, input.purpose, input.revision)),
                     _ => None,
                 }
             });
-            let Some((field, revision)) = field else {
+            fields.collect()
+        }
+
+        fn fills(&self, field: Option<&Field>, text: &str) -> bool {
+            let Some(&(field, _, revision)) = field else {
                 return false;
             };
             let event = Event::ValueChanged {
