@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 use arcnix_core::automation::copilot::attachments::Source;
 use arcnix_core::connection::local_shells::WindowsProfile;
 use arcnix_core::desktop::server_apps::{NewTabPosition, TerminalPalette};
+use arcnix_core::software::user_apps::UserApp;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
@@ -10,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::terminal_colors;
 use crate::i18n::desktop as i18n;
 use crate::i18n::desktop::{close_action, icon_action};
+use crate::software::user_apps_ui::{Folder, shortcut};
 use crate::terminal_worker::{Action as TerminalAction, Event as TerminalEvent};
 use crate::*;
 
@@ -1416,13 +1418,13 @@ pub(crate) fn header(ui: Ui, window: u32) -> impl Widget {
                 }))
                 .on_press(move || commands.toggle_terminal_commands())
         },
-        when(state.map(octoscode_ui::shortcut), move || {
+        when(state.map(|s| shortcut(s, UserApp::Octoscode)), move || {
             let octoscode = octoscode.clone();
             icon_action("Octoscode", Icon::Code)
                 .class("icon-button terminal-octoscode")
                 .on_press(move || {
-                    let directory = octoscode.state.with(|s| s.terminal.current_directory());
-                    octoscode.open_octoscode(directory);
+                    let folder = octoscode.state.with(current_folder);
+                    octoscode.launch_user_app(UserApp::Octoscode, folder);
                 })
         }),
         sapid::button()
@@ -1430,6 +1432,13 @@ pub(crate) fn header(ui: Ui, window: u32) -> impl Widget {
             .name(i18n::bind("Terminal actions"))
             .fill(icons::glyph(Icon::More)),
     ))
+}
+/// The folder the shown tab is in, for what is opened from there.
+fn current_folder(s: &State) -> Folder {
+    let directory = s.terminal.current_directory();
+    directory
+        .filter(|directory| directory_supported(directory))
+        .map_or(Folder::Unknown, Folder::At)
 }
 /// What `terminal.js` gets of the shown terminal. The sessions' threads get the colours in it with
 /// it, so both answer programs with the same ones.

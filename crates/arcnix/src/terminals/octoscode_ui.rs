@@ -17,6 +17,7 @@ use arcnix_core::software::user_apps::{self, Decision, Facts};
 use crate::i18n::desktop as i18n;
 use crate::i18n::desktop::btn;
 use crate::server_apps_worker::{Action as AppAction, Reply};
+use crate::software::user_apps_ui::Folder;
 use crate::*;
 
 /// Whether this build offers Octoscode (the `octoscode` feature, Octos M3a). Off in every release
@@ -49,6 +50,9 @@ pub(crate) const UNFINISHED: &str = "An installation is still running for this a
 const RECORDS: &str = "The folder ~/.arcnix/user-apps/octoscode on this server holds something this version of Arcnix does not recognize, or is not a plain folder of this account. Arcnix leaves it as it is, and offers no installation until you have looked at it and moved it away.";
 const PLAN_CHANGED: &str =
     "What this account has changed since the script was shown. Review the installation again.";
+const CHECKING_FOLDER: &str = "Checking the folder on this server…";
+const NO_FOLDER: &str = "This account cannot open that folder: it is not there, or access is denied. Nothing was started. Choose another folder.";
+const FOLDER_UNKNOWN: &str = "The terminal did not say which folder it is in, so Octoscode will start in the home folder. Enter another one to start there.";
 const SAVED: &str = "The script is saved on the server, and nothing has run yet. Put in terminal types the line that runs it.";
 
 /// What this connection knows of Octoscode for its account.
@@ -124,12 +128,25 @@ impl Discovery {
     }
 }
 
+/// A command and the folder it was shown with. Both go to one new tab of this session, or nowhere.
+#[derive(Clone, PartialEq)]
+struct Start {
+    command: String,
+    directory: String,
+    /// The request that asks for the folder; `None` once it is there.
+    pending: Option<u64>,
+}
+
 /// One opening of the dialog.
 #[derive(Clone, Default)]
 pub(crate) struct View {
     directory: String,
     /// The folder the dialog was opened for. As long as it is not edited, it is used as it is.
     given: Option<String>,
+    /// It was asked for where a folder is expected, and that one is not known.
+    unknown: bool,
+    /// What is to be opened, until its folder is known to be there.
+    start: Option<Start>,
     /// The person asked to see the installation.
     review: bool,
     /// The installation under review, as it was shown. It is the one that is saved.
@@ -198,7 +215,20 @@ fn showing(s: &State) -> bool {
 }
 
 fn idle(s: &State) -> bool {
-    on_server(s) && s.octoscode_discovery.pending.is_none() && s.octoscode.saving.is_none()
+    on_server(s)
+        && s.octoscode_discovery.pending.is_none()
+        && s.octoscode.saving.is_none()
+        && !checking_folder(s)
+}
+
+fn checking_folder(s: &State) -> bool {
+    let start = s.octoscode.start.as_ref();
+    start.is_some_and(|start| start.pending.is_some())
+}
+
+/// Whether to say that it starts in the home folder because the terminal's is not known.
+fn folder_unknown(s: &State) -> bool {
+    s.octoscode.unknown && s.octoscode.directory.trim().is_empty()
 }
 
 /// Whether the script under review may be saved or its line typed: not while, or after, a search
@@ -333,11 +363,18 @@ impl Ui {
         }
     }
 
-    /// Opens the dialog that starts it, in `directory` or the home folder.
-    pub(crate) fn open_octoscode(&self, directory: Option<String>) {
+    /// Opens the dialog that starts it. The folder is the one it was asked for in: what happens
+    /// elsewhere meanwhile does not change it.
+    pub(crate) fn open_octoscode(&self, folder: impl Into<Folder>) {
+        let (given, unknown) = match folder.into() {
+            Folder::Home => (None, false),
+            Folder::Unknown => (None, true),
+            Folder::At(directory) => (Some(directory), false),
+        };
         self.show_octoscode(View {
-            directory: directory.clone().unwrap_or_default(),
-            given: directory,
+            directory: given.clone().unwrap_or_default(),
+            given,
+            unknown,
             ..View::default()
         });
     }
@@ -417,22 +454,68 @@ impl Ui {
         });
     }
 
-    /// Types the command into a new tab in the chosen folder. Only the person starts it.
+    /// Types the command into a new tab in the chosen folder. Only the person starts it. The server
+    /// is asked for the folder first, while another one can still be chosen here.
     fn start_octoscode(&self) {
         let start = self.state.revise(|s| {
             if !showing(s) || !ready(s) {
                 return None;
             }
+            s.octoscode.error.clear();
+            s.octoscode.start = None;
+            if terminal::at_tab_limit(s) {
+                s.dialog_error = terminal::tab_limit_message();
+                return None;
+            }
             match directory(s) {
-                Ok(directory) => Some((command(s)?, directory)),
+                Ok(directory) => {
+                    s.dialog_error.clear();
+                    Some((command(s)?, directory))
+                }
                 Err(error) => {
                     s.dialog_error = i18n::translate(error);
                     None
                 }
             }
         });
-        if let Some((command, directory)) = start {
-            self.terminal_with_command_in(command, directory);
+        let Some((command, directory)) = start else {
+            return;
+        };
+        let Some(directory) = directory else {
+            self.terminal_with_command_in(command, None);
+            return;
+        };
+        let action = AppAction::TerminalDirectory(directory.clone());
+        let result = self.submit_worker(Action::ServerApps(action));
+        self.state.revise(|s| match result {
+            Ok(serial) => {
+                s.octoscode.start = Some(Start {
+                    command,
+                    directory,
+                    pending: Some(serial),
+                });
+            }
+            Err((_, message)) => s.octoscode.error = message.into(),
+        });
+    }
+
+    /// Goes on with what the dialog was waiting for: the folder, or the saved script.
+    pub(crate) fn octoscode_ready(&self) {
+        let start = self.state.revise(|s| {
+            let start = s.octoscode.start.take_if(|start| start.pending.is_none())?;
+            // Only what is shown is opened. If it was edited meanwhile, the person asks again.
+            let same = showing(s)
+                && ready(s)
+                && directory(s).as_ref() == Ok(&Some(start.directory.clone()))
+                && command(s).as_ref() == Some(&start.command);
+            Some(same.then_some(start))
+        });
+        match start {
+            None => self.show_octoscode_installer(),
+            Some(Some(start)) => {
+                self.terminal_with_command_in(start.command, Some(start.directory));
+            }
+            Some(None) => {}
         }
     }
 
@@ -455,6 +538,7 @@ impl Ui {
                 return None;
             }
             s.dialog_error.clear();
+            s.octoscode.start = None;
             s.octoscode.plan.clone()
         });
         let Some(installation) = installation else {
@@ -490,8 +574,9 @@ impl Ui {
     }
 }
 
-/// Takes the replies this session asked for, and says whether the installer is ready to be shown;
-/// other replies are handed back. The session may not be the one in front.
+/// Takes the replies this session asked for, and says whether what the dialog waited for is ready
+/// (see [`Ui::octoscode_ready`]); other replies are handed back. The session may not be the one in
+/// front.
 pub(crate) fn apply(
     session: &mut SessionMut<'_>,
     serial: u64,
@@ -517,10 +602,33 @@ pub(crate) fn apply(
         }
         return Ok(false);
     }
+    if let Some(start) = &mut view.start
+        && start.pending == Some(serial)
+    {
+        if !shown {
+            *view = View::default();
+            return Ok(false);
+        }
+        let error = match result {
+            Ok(Reply::TerminalDirectory(true)) => {
+                start.pending = None;
+                return Ok(true);
+            }
+            Ok(Reply::TerminalDirectory(false)) => NO_FOLDER.into(),
+            Ok(_) => "Invalid Octoscode response".into(),
+            Err(error) => error,
+        };
+        view.start = None;
+        view.error = error;
+        return Ok(false);
+    }
     if known.pending != Some(serial) {
         return match result {
             Ok(
-                Reply::Octoscode(_) | Reply::OctoscodeInstaller(_) | Reply::OctoscodeUnsupported,
+                Reply::Octoscode(_)
+                | Reply::OctoscodeInstaller(_)
+                | Reply::OctoscodeUnsupported
+                | Reply::TerminalDirectory(_),
             ) => Ok(false),
             other => Err(Box::new(other)),
         };
@@ -690,6 +798,12 @@ fn body(ui: &Ui) -> impl Widget + use<> {
                     |s| s.octoscode.directory.clone(),
                     |s, value| s.octoscode.directory = value,
                 ),
+                when(state.map(folder_unknown), || {
+                    text().class("hint").content(i18n::bind(FOLDER_UNKNOWN))
+                }),
+                when(state.map(checking_folder), || {
+                    text().class("subtle").content(i18n::bind(CHECKING_FOLDER))
+                }),
                 text()
                     .class("fingerprint octoscode-command")
                     .selectable(true)
@@ -805,6 +919,7 @@ mod tests {
                         AppAction::Octoscode
                             | AppAction::OctoscodeVersions(_)
                             | AppAction::OctoscodeInstaller(_)
+                            | AppAction::TerminalDirectory(_)
                     )
                 )
             };
@@ -848,6 +963,9 @@ mod tests {
         });
         state.revise(|s| s.octoscode.directory = " /srv/my project ".into());
         bench.press("Open in terminal");
+        state.with(|s| assert!(showing(s) && s.terminal.session_count() == 0));
+        assert!(has(&bench, CHECKING_FOLDER) && !bench.offers("Open in terminal"));
+        folder_answer(&bench, Ok(Reply::TerminalDirectory(true)));
         state.with(|s| {
             assert!(!showing(s));
             assert_eq!(s.terminal.session_count(), 1);
@@ -1190,12 +1308,148 @@ mod tests {
     fn the_given_folder_is_not_rewritten() {
         let bench = Bench::new();
         bench.mount(col().fill((body(&bench.ui), row().fill(buttons(&bench.ui)))));
+        let _worker = worker(&bench);
         let folder = "/srv/商城 it's ";
         bench.ui.open_octoscode(Some(folder.into()));
         answer(&bench, Ok(installed()));
         bench.press("Open in terminal");
+        folder_answer(&bench, Ok(Reply::TerminalDirectory(true)));
         let state = bench.ui.state;
         state.with(|s| assert_eq!(s.terminal.staged().1, Some(folder)));
+    }
+
+    /// The server's answer about the folder, on the way every answer takes.
+    fn folder_answer(bench: &Bench, result: Result<Reply, String>) {
+        let state = bench.ui.state;
+        let serial = state.with(|s| s.octoscode.start.as_ref().unwrap().pending.unwrap());
+        let server = Some("server-1".to_owned());
+        let ui = &bench.ui;
+        ui.session_server_app_reply(&Target::Active, &server, serial, result);
+    }
+
+    /// The account can't work in the folder: that is said where another one can be chosen, and no
+    /// tab is opened, there or anywhere else. The tabs that are there stay as they are.
+    #[test]
+    fn a_folder_that_does_not_open_starts_nothing() {
+        let bench = Bench::new();
+        bench.mount(col().fill((body(&bench.ui), row().fill(buttons(&bench.ui)))));
+        let asked = worker(&bench);
+        let state = bench.ui.state;
+        state.revise(|s| (1..=2).for_each(|id| s.terminal.add_tab_for_test(id, false)));
+        bench.ui.open_octoscode(Some("/srv/gone".into()));
+        answer(&bench, Ok(installed()));
+        asked();
+        for (reply, said) in [
+            (Ok(Reply::TerminalDirectory(false)), NO_FOLDER),
+            (Err("Timed out".to_owned()), "Timed out"),
+            (Ok(Reply::Operated), "Invalid Octoscode response"),
+        ] {
+            bench.press("Open in terminal");
+            assert_eq!(asked(), 1);
+            folder_answer(&bench, reply);
+            assert!(has(&bench, said) && bench.offers("Open in terminal"));
+            state.with(|s| {
+                assert!(showing(s) && s.terminal.session_count() == 2);
+                assert_eq!(s.terminal.staged().0, "");
+                assert_eq!(
+                    s.octoscode.directory, "/srv/gone",
+                    "for the person to change"
+                );
+            });
+        }
+
+        // What is shown is what is opened: an edit while the server is asked ends that request.
+        bench.press("Open in terminal");
+        state.revise(|s| s.octoscode.directory = "/srv/shop".into());
+        folder_answer(&bench, Ok(Reply::TerminalDirectory(true)));
+        state.with(|s| assert!(showing(s) && s.terminal.session_count() == 2));
+        bench.press("Open in terminal");
+        folder_answer(&bench, Ok(Reply::TerminalDirectory(true)));
+        state.with(|s| {
+            assert!(!showing(s) && s.terminal.session_count() == 3);
+            let (line, folder, submitted) = s.terminal.staged();
+            assert!(line.ends_with("/octoscode'") && !line.contains(char::is_control));
+            assert_eq!((folder, submitted), (Some("/srv/shop"), false));
+        });
+        // Closed meanwhile: the answer is for nobody.
+        bench.ui.open_octoscode(Some("/srv/shop".into()));
+        answer(&bench, Ok(installed()));
+        bench.press("Open in terminal");
+        let start = state.with(|s| s.octoscode.start.clone().unwrap());
+        bench.ui.close_dialog();
+        state.revise(|s| {
+            let late = Ok(Reply::TerminalDirectory(true));
+            let ready = apply(&mut s.session_mut(), start.pending.unwrap(), late);
+            assert!(matches!(ready, Ok(false)));
+            assert!(s.octoscode.start.is_none() && s.terminal.session_count() == 3);
+        });
+    }
+
+    /// The folder's answer comes when another account is in front: no tab opens for either, and
+    /// the first one asks the server again when the person comes back.
+    #[test]
+    fn a_folder_is_for_the_account_it_was_asked_for() {
+        let bench = Bench::new();
+        bench.mount(col().fill((body(&bench.ui), row().fill(buttons(&bench.ui)))));
+        let asked = worker(&bench);
+        let state = bench.ui.state;
+        bench.ui.open_octoscode(Some("/srv/shop".into()));
+        answer(&bench, Ok(installed()));
+        bench.press("Open in terminal");
+        let serial = state.with(|s| s.octoscode.start.as_ref().unwrap().pending.unwrap());
+        switch_away(&bench);
+        let first = Some("server-1".to_owned());
+        let reply = Ok(Reply::TerminalDirectory(true));
+        let ui = &bench.ui;
+        ui.session_server_app_reply(&Target::Parked, &first, serial, reply);
+        state.with(|s| {
+            assert!(!showing(s) && s.octoscode.directory.is_empty());
+            assert_eq!(s.terminal.session_count(), 0);
+            assert_eq!(s.parked[&first].terminal.session_count(), 0);
+        });
+        switch_back(&bench);
+        state.with(|s| assert!(showing(s) && s.terminal.session_count() == 0));
+        asked();
+        bench.press("Open in terminal");
+        assert_eq!(asked(), 1);
+        folder_answer(&bench, Ok(Reply::TerminalDirectory(true)));
+        state.with(|s| assert_eq!(s.terminal.staged().1, Some("/srv/shop")));
+    }
+
+    /// Every entry opens the same dialog, with the folder that was meant there, and only where
+    /// Octoscode is offered at all.
+    #[test]
+    fn every_entry_opens_the_same_review() {
+        use arcnix_core::software::user_apps::UserApp;
+
+        let bench = Bench::new();
+        bench.mount(col().fill((body(&bench.ui), row().fill(buttons(&bench.ui)))));
+        let _worker = worker(&bench);
+        let state = bench.ui.state;
+        state.revise(|s| s.octoscode_discovery.answer_for_test(installed()));
+        for (folder, shown, unknown) in [
+            (Folder::Home, "", false),
+            (Folder::Unknown, "", true),
+            (Folder::At("/srv/shop".into()), "/srv/shop", false),
+        ] {
+            bench.ui.launch_user_app(UserApp::Octoscode, folder);
+            state.with(|s| assert_eq!(showing(s), AVAILABLE));
+            if !AVAILABLE {
+                continue;
+            }
+            answer(&bench, Ok(installed()));
+            state.with(|s| assert_eq!(s.octoscode.directory, shown));
+            assert_eq!(has(&bench, FOLDER_UNKNOWN), unknown);
+            if unknown {
+                state.revise(|s| s.octoscode.directory = "/srv".into());
+                assert!(!has(&bench, FOLDER_UNKNOWN));
+            }
+            state.with(|s| assert_eq!(s.terminal.session_count(), 0));
+            bench.ui.close_dialog();
+        }
+        state.revise(|s| s.connected = false);
+        bench.ui.launch_user_app(UserApp::Octoscode, Folder::Home);
+        state.with(|s| assert!(!showing(s)));
     }
 
     /// It is looked for once, where it matters, and once more after an installation was typed.
@@ -1367,6 +1621,9 @@ mod tests {
             NO_GLIBC,
             PLAN_CHANGED,
             SAVED,
+            CHECKING_FOLDER,
+            NO_FOLDER,
+            FOLDER_UNKNOWN,
             UNFINISHED,
             RECORDS,
             "Review installation",
@@ -1642,9 +1899,27 @@ mod tests {
         assert!(!bench.offers("Open in terminal") && bench.offers("Review installation"));
         state.with(|s| assert_eq!(s.terminal.session_count(), 0));
 
-        // Back: its own dialog, and the command for its own program, typed and not submitted.
+        // Back: its own dialog. A folder that is not there, or not for this account, opens nothing.
         switch_back(&bench);
+        for folder in ["/home/denied/gone", "/root", "/home/denied/.profile"] {
+            state.revise(|s| s.octoscode.directory = folder.into());
+            bench.press("Open in terminal");
+            assert_eq!(front(&first), 1);
+            assert!(has(&bench, NO_FOLDER), "{folder}");
+            state.with(|s| assert!(showing(s) && s.terminal.session_count() == 1));
+        }
+        let project = "/home/denied/arcnix 商城 it's";
+        let quoted = arcnix_core::automation::remote_tasks::quote(project);
+        first.exec(&format!("mkdir {quoted}"))?;
+        state.revise(|s| s.octoscode.directory = project.into());
         bench.press("Open in terminal");
+        front(&first);
+        first.exec(&format!("rmdir {quoted}"))?;
+        state.with(|s| {
+            assert!(!showing(s) && s.terminal.session_count() == 2);
+            assert_eq!(s.terminal.staged().1, Some(project));
+        });
+        // The command is for its own program, typed and not submitted.
         state.with(|s| assert!(!showing(s) && !s.terminal.staged().2));
         let command = typed();
         assert!(command.contains("/home/denied/.local/bin/octoscode"));

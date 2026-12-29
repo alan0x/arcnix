@@ -446,7 +446,7 @@ pub(crate) enum SessionFollowUp {
     RefreshClock,
     RefreshProcesses,
     RefreshAfterProcessSignal,
-    RunOctoscodeInstaller,
+    OctoscodeReady,
     RememberImageOpen(String),
     PickerReadDirectory(String),
     #[cfg(windows)]
@@ -490,7 +490,7 @@ impl Ui {
             Ok(SessionFollowUp::RefreshAfterProcessSignal) => {
                 processes_ui::refresh_after_signal(self);
             }
-            Ok(SessionFollowUp::RunOctoscodeInstaller) => self.show_octoscode_installer(),
+            Ok(SessionFollowUp::OctoscodeReady) => self.octoscode_ready(),
             Ok(SessionFollowUp::RememberImageOpen(path)) => {
                 file_open::remember(
                     self,
@@ -666,7 +666,7 @@ impl State {
             // Only the session in front opens a tab. Another one keeps its line until the person
             // comes back and asks for it.
             Ok(true) if *target == Target::Active => {
-                return Ok(SessionFollowUp::RunOctoscodeInstaller);
+                return Ok(SessionFollowUp::OctoscodeReady);
             }
             Ok(true) => return Ok(SessionFollowUp::None),
             Ok(false) => return Ok(SessionFollowUp::None),

@@ -30,6 +30,44 @@ const MISMATCH: &str = "The installed files differ from the installation record.
 const UNRECOGNIZED: &str = "There is an installation record that this version of Arcnix does not recognize. Arcnix will not manage this installation.";
 const WAITING: &str = "The installation is in a terminal tab and runs once you press Enter there. When it is done, choose Look again. If you did not run it, you can delete the file ~/.arcnix-octoscode.* it left in the home folder.";
 
+/// Where an application is to start. Whoever opens it says so: it is never guessed later.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Folder {
+    /// The account's home folder.
+    Home,
+    /// The one in front is meant, and which one that is is not known. The person is told, and may
+    /// name one; otherwise it is the home folder.
+    Unknown,
+    At(String),
+}
+
+impl From<Option<String>> for Folder {
+    /// No folder is the home folder.
+    fn from(directory: Option<String>) -> Self {
+        directory.map_or(Self::Home, Self::At)
+    }
+}
+
+impl Ui {
+    /// Opens an application for the account in front, wherever it is asked for: always for review
+    /// first, then in a new terminal tab, where the person starts it. Nothing else opens one.
+    pub(crate) fn launch_user_app(&self, app: UserApp, folder: Folder) {
+        if !self.state.with(|s| offered(s, app)) {
+            return;
+        }
+        match app {
+            UserApp::Octoscode => self.open_octoscode(folder),
+        }
+    }
+}
+
+/// Whether to offer it outside App Center: only what was found, and can be opened as it is.
+pub(crate) fn shortcut(s: &State, app: UserApp) -> bool {
+    match app {
+        UserApp::Octoscode => octoscode_ui::shortcut(s),
+    }
+}
+
 /// Whether the application is shown for the account that is signed in.
 pub(super) fn offered(s: &State, app: UserApp) -> bool {
     match app {
@@ -106,7 +144,7 @@ pub(super) fn run(ui: &Ui, app: UserApp, action: Action) {
     match (action, app) {
         (Action::Look, _) => look(ui, app),
         (Action::ReviewInstallation, UserApp::Octoscode) => ui.review_octoscode_installation(),
-        (Action::Open, UserApp::Octoscode) => ui.open_octoscode(None),
+        (Action::Open, _) => ui.launch_user_app(app, Folder::Home),
         (Action::Wait | Action::Explain, _) => {}
     }
 }
@@ -337,8 +375,10 @@ fn octoscode_details(ui: Ui) -> impl Widget {
             ),
             when(state.map(|s| decision(s, APP).open_anyway), move || {
                 let open = open.clone();
-                btn("Open in terminal", move || open.open_octoscode(None))
-                    .enabled(state.map(|s| can(s, APP, Action::Open)))
+                btn("Open in terminal", move || {
+                    open.launch_user_app(APP, Folder::Home)
+                })
+                .enabled(state.map(|s| can(s, APP, Action::Open)))
             }),
             when(
                 state.map(|s| s.octoscode_discovery.installing()),

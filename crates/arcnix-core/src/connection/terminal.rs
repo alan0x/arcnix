@@ -81,6 +81,17 @@ pub fn validate_directory(directory: &str) -> Result<()> {
     Ok(())
 }
 
+/// Whether the account can work in `directory` right now. Changes nothing.
+pub fn directory_opens(
+    remote: &crate::connection::remote::RemoteSession,
+    directory: &str,
+) -> Result<bool> {
+    validate_directory(directory)?;
+    let directory = crate::automation::remote_tasks::quote(directory);
+    let command = format!("sh -c 'cd -- \"$1\"' arcnix {directory}");
+    Ok(remote.exec_without_input(&command)?.exit_code == 0)
+}
+
 fn directory_command(directory: &str) -> Result<String> {
     validate_directory(directory)?;
     Ok(format!(

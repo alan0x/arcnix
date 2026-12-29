@@ -56,6 +56,8 @@ pub enum Action {
     OctoscodeInstaller(Box<arcnix_core::software::octoscode_install::Installation>),
     /// Runs `--version` of the programs that were found and shown.
     OctoscodeVersions(Box<arcnix_core::software::octoscode::Found>),
+    /// Whether the account can work in this folder.
+    TerminalDirectory(String),
     ReadPreferences,
     #[cfg(windows)]
     ReadCookies(String),
@@ -186,6 +188,7 @@ pub enum Reply {
     OctoscodeUnsupported,
     /// The line that runs the installation script.
     OctoscodeInstaller(String),
+    TerminalDirectory(bool),
     ProcessDetails(Box<arcnix_core::observability::process_actions::Details>),
     ProcessSignal(arcnix_core::observability::process_actions::Outcome),
     SoftwarePackages(Vec<arcnix_core::software::packages::Package>),
@@ -344,6 +347,9 @@ pub fn handle(
         Action::OctoscodeVersions(found) => Reply::Octoscode(Box::new(
             arcnix_core::software::octoscode::check(session, &found)?,
         )),
+        Action::TerminalDirectory(directory) => Reply::TerminalDirectory(
+            arcnix_core::connection::terminal::directory_opens(session, &directory)?,
+        ),
         Action::SystemUpdate => {
             Reply::SystemUpdate(arcnix_core::software::system_update::read(session)?)
         }
