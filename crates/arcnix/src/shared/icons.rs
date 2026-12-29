@@ -99,6 +99,7 @@ icons! {
     Caddy => "caddy", "caddy";
     Firewall => "firewall", "firewall";
     Schedule => "schedule", "schedule";
+    Octoscode => "octoscode", "octoscode";
     PortForwarding => "port-forwarding";
     Disks => "disks", "disks";
     Monitor => "monitor", "monitor";

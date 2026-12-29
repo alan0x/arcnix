@@ -291,7 +291,7 @@ What limits a turn today: 24 tool calls, 512 KiB of results and 20 minutes. Each
 
 ### Octoscode on a server
 
-The `octoscode` feature lists **Octoscode** in App Center, under Developer tools, for a connected Linux or macOS server. It is off in every release. It is not part of Copilot: no Copilot feature turns it on, and it turns none of them on. Without it there is no card, no terminal button, no menu entry and no search on the server.
+The `octoscode` feature lists **Octoscode** in App Center, under Developer tools, for a connected Linux or macOS server. It is off in every release. It is not part of Copilot: no Copilot feature turns it on, and it turns none of them on. Without it there is no card, no terminal button, no menu entry, no place in the application list and no search on the server.
 
 Octoscode is a separate coding agent with a terminal interface. Copilot belongs to Arcnix; Octoscode belongs to one account on the server. Arcnix finds it, installs it after review, and opens it:
 
@@ -308,6 +308,7 @@ Octoscode is a separate coding agent with a terminal interface. Copilot belongs 
 - **One account's.** What was found (`octoscode_ui::Discovery`) is a session field, like the rest of a connection's state: it survives closing the dialog, and a disconnect clears it. Replies are matched by session, epoch and serial. A script that was saved for an account while another one is in front waits there until the person comes back and presses **Put in terminal** again.
 - **When it looks.** Once per connection, when the server's desktop is first in front; when a dialog opens; when the person asks; and once when they leave the terminal after an installation was typed. There is no timer, and opening a menu asks for nothing. A search that failed is not repeated by itself.
 - **In Files.** The context menu has **Open Octoscode in this folder** for one selected folder of the server, or for the folder that is shown when nothing is selected. Not for files, links, several items, the trash or this computer's side of a transfer. **Terminal here** is unchanged: beside a file it still opens the file's folder.
+- **On the desktop.** It has an ID of its own, `DesktopApp::Octoscode`, but no window: `server_desktop::target` says what an entry opens, a page or a `UserApp`. The application list and its search show it only where it can be opened, after Arcnix's own applications, and start it in the home folder.
 - **On which systems.** Linux and macOS, by what the connection itself says of its system (`Applications::host`, or the monitor's reading), or else by Octoscode's own search. App Center's package inventory plays no part, so one that is awaited or failed hides nothing. A server that is not known yet is asked once, and the card shows only when it is one of the two. Windows servers never show it.
 - **Whose app it is, in code.** App Center knows only a `UserApp` and asks `software/user_apps_ui.rs`, which matches on it. Another application adds a variant and answers those questions; there is no plugin layer.
 - **Finding it.** The search (`software/octoscode.rs`) asks the account's login shell for `octoscode` and `octos`, then looks in the usual install folders. It finds paths only: it runs nothing it finds, and changes nothing.

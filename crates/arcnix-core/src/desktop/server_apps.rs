@@ -288,10 +288,13 @@ pub enum DesktopApp {
     Caddy,
     Firewall,
     Schedule,
+    /// Has a place among the icons and in the Dock, and no window: it opens in a terminal. It must
+    /// not get into `windows`, which earlier versions read strictly.
+    Octoscode,
 }
 
 impl DesktopApp {
-    pub const COUNT: usize = 24;
+    pub const COUNT: usize = 25;
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -760,6 +763,7 @@ mod tests {
             DesktopApp::Caddy,
             DesktopApp::Firewall,
             DesktopApp::Schedule,
+            DesktopApp::Octoscode,
         ];
         // Exhaustive check so adding a DesktopApp variant without updating COUNT fails to compile.
         for app in all {
@@ -787,7 +791,8 @@ mod tests {
                 | DesktopApp::Fail2ban
                 | DesktopApp::Caddy
                 | DesktopApp::Firewall
-                | DesktopApp::Schedule => {}
+                | DesktopApp::Schedule
+                | DesktopApp::Octoscode => {}
             }
         }
         assert_eq!(DesktopApp::COUNT, all.len());
@@ -849,6 +854,33 @@ mod tests {
         ] {
             assert!(parse_preferences(broken).is_err(), "{broken}");
         }
+        Ok(())
+    }
+
+    /// Where Octoscode is kept, versions that don't know it skip it (see the test above), and
+    /// nothing else of the settings changes. Builds without its feature keep it as it is.
+    #[test]
+    fn octoscode_is_kept_only_where_earlier_versions_skip_it() -> Result<()> {
+        use crate::desktop::desktop_customization::Shortcut;
+        let mut prefs = DesktopPreferences::default();
+        assert!(!serde_json::to_string(&prefs)?.contains("octoscode"));
+        let app = DesktopApp::Octoscode;
+        prefs.appearance.order = vec![Shortcut::App(app), Shortcut::App(DesktopApp::Files)];
+        prefs.appearance.hidden = vec![app];
+        prefs.appearance.extra_shortcuts = vec![app];
+        prefs.appearance.dock.order = vec![DockItem::App(app)];
+        prefs.appearance.dock.unpinned = vec![app];
+        prefs.appearance.dock.extra_pins = vec![app, DesktopApp::Editor];
+        let packet = crate::desktop::desktop_storage::encode(&prefs)?;
+        assert_eq!(crate::desktop::desktop_storage::decode(&packet)?, prefs);
+        // What an earlier version makes of it: the same with a name it can't know.
+        let saved = serde_json::to_string(&prefs)?;
+        assert_eq!(saved.matches("\"octoscode\"").count(), 6);
+        let earlier = parse_preferences(&saved.replace("octoscode", "later_app"))?;
+        let mut expected = DesktopPreferences::default();
+        expected.appearance.order = vec![Shortcut::App(DesktopApp::Files)];
+        expected.appearance.dock.extra_pins = vec![DesktopApp::Editor];
+        assert_eq!(earlier, expected);
         Ok(())
     }
 

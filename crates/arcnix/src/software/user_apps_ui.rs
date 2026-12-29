@@ -397,7 +397,7 @@ fn octoscode_details(ui: Ui) -> impl Widget {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use arcnix_core::software::octoscode::Found;
     use arcnix_core::software::octoscode_records::RELEASES;
 

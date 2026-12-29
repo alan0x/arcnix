@@ -2,7 +2,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use arcnix_core::desktop::server_apps::{DesktopApp, DesktopWindow, WindowBounds};
+use arcnix_core::software::user_apps::UserApp;
 
+use crate::software::user_apps_ui;
 use crate::*;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -121,6 +123,40 @@ pub(crate) fn app_page(app: DesktopApp) -> WorkspacePage {
         DesktopApp::Caddy => WorkspacePage::Caddy,
         DesktopApp::Firewall => WorkspacePage::Firewall,
         DesktopApp::Schedule => WorkspacePage::Schedule,
+        // Where it runs. It has no window of its own: to open it, ask for its `target`.
+        DesktopApp::Octoscode => WorkspacePage::Terminal,
+    }
+}
+
+/// What an entry of the application list opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Target {
+    /// A window of this desktop.
+    Page(WorkspacePage),
+    /// An application of the signed-in account, reviewed first and then opened in a terminal tab.
+    UserApp(UserApp),
+}
+
+pub(crate) fn target(app: DesktopApp) -> Target {
+    match app {
+        DesktopApp::Octoscode => Target::UserApp(UserApp::Octoscode),
+        _ => Target::Page(app_page(app)),
+    }
+}
+
+impl Target {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Page(page) => app_label(page),
+            Self::UserApp(UserApp::Octoscode) => "Octoscode",
+        }
+    }
+
+    pub(crate) fn class(self) -> &'static str {
+        match self {
+            Self::Page(page) => app_class(page),
+            Self::UserApp(UserApp::Octoscode) => "app-octoscode",
+        }
     }
 }
 
@@ -302,6 +338,17 @@ pub(crate) fn available_apps(s: &State) -> Vec<WorkspacePage> {
         })
         .collect()
 }
+
+/// Everything the application list offers: Arcnix's own applications, and then those of the
+/// account that were found and can be opened as they are.
+pub(crate) fn launchable(s: &State) -> Vec<DesktopApp> {
+    let account = [DesktopApp::Octoscode].into_iter().filter(
+        |&app| matches!(target(app), Target::UserApp(user) if user_apps_ui::shortcut(s, user)),
+    );
+    let own = available_apps(s).into_iter().filter_map(app_id);
+    own.chain(account).collect()
+}
+
 pub(crate) fn app_label(page: WorkspacePage) -> &'static str {
     match page.base() {
         WorkspacePage::Docker => "Docker",

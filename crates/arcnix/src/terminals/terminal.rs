@@ -1420,7 +1420,7 @@ pub(crate) fn header(ui: Ui, window: u32) -> impl Widget {
         },
         when(state.map(|s| shortcut(s, UserApp::Octoscode)), move || {
             let octoscode = octoscode.clone();
-            icon_action("Octoscode", Icon::Code)
+            icon_action("Octoscode", Icon::Octoscode)
                 .class("icon-button terminal-octoscode")
                 .on_press(move || {
                     let folder = octoscode.state.with(current_folder);
