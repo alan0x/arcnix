@@ -112,6 +112,9 @@ pub fn validate_session(session: &str) -> Result<()> {
 pub fn resume_command(session: &str, directory: Option<&str>) -> Result<String> {
     resume_from(session, directory, false)
 }
+/// With `only_there` the tab is in `directory` because this command goes there first, and tmux is
+/// not told: it would replace what looks like a format in the name, such as `#S` in `C#Samples`,
+/// and go to the home folder when there is no such folder.
 fn resume_from(session: &str, directory: Option<&str>, only_there: bool) -> Result<String> {
     validate_session(session)?;
     if let Some(directory) = directory {
@@ -127,6 +130,7 @@ fn resume_from(session: &str, directory: Option<&str>, only_there: bool) -> Resu
             .unwrap_or_default(),
         crate::automation::remote_tasks::quote(&format!("terminal-{session}")),
         directory
+            .filter(|_| !only_there)
             .map(|d| format!(" -c {}", crate::automation::remote_tasks::quote(d)))
             .unwrap_or_default()
     ))
@@ -318,9 +322,13 @@ mod tests {
 
         let root = tempfile::tempdir().unwrap();
         let tmux = root.path().join("tmux");
-        std::fs::write(&tmux, "#!/bin/sh\npwd\n").unwrap();
+        std::fs::write(
+            &tmux,
+            "#!/bin/sh\npwd\ncase \" $* \" in *' -c '*) echo told;; esac\n",
+        )
+        .unwrap();
         std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let folder = root.path().canonicalize().unwrap().join("商城 it's ");
+        let folder = root.path().canonicalize().unwrap().join("商城 it's C#S ");
         let folder = folder.to_str().unwrap();
         let run = |only_there| {
             let command = resume_from("a-1", Some(folder), only_there).unwrap();
@@ -335,7 +343,7 @@ mod tests {
             (output.status.success(), shown)
         };
         assert_eq!(run(true), (false, String::new()), "tmux is not started");
-        assert!(run(false).0);
+        assert_eq!(run(false), (true, "/\ntold\n".into()));
         std::fs::create_dir(folder).unwrap();
         assert_eq!(run(true), (true, format!("{folder}\n")));
         assert_eq!(

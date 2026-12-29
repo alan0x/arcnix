@@ -580,7 +580,10 @@ fn a_command_tab_starts_only_in_its_folder() -> anyhow::Result<()> {
     };
     // Without the space at the end it is another folder, which is there too.
     let folder = "/var/tmp/arcnix 商城 it's ";
-    let quoted = [folder, folder.trim_end()].map(arcnix_core::automation::remote_tasks::quote);
+    // tmux would read `#S` in a folder it is given as the name of the session.
+    let sharp = "/var/tmp/arcnix C#Samples ##";
+    let quoted = [folder, folder.trim_end(), sharp];
+    let quoted = quoted.map(arcnix_core::automation::remote_tasks::quote);
     let quoted = quoted.join(" ");
     let gone = format!("{folder}/gone");
     let resume = |id: u64, directory: &str, only_there| Term::Resume {
@@ -606,17 +609,28 @@ fn a_command_tab_starts_only_in_its_folder() -> anyhow::Result<()> {
             place(3, resume(3, &gone, false))?,
             place(4, here(4, folder))?,
             place(5, here(5, &gone))?,
+            place(6, resume(6, sharp, true))?,
+            place(7, here(7, sharp))?,
         ])
     })();
-    for id in 1..=5 {
+    for id in 1..=7 {
         remote.exec(&format!(
             "tmux -L arcnix kill-session -t terminal-c0de-{id} 2>/dev/null; :"
         ))?;
     }
     remote.exec(&format!("rmdir {quoted}"))?;
     let home = Some("/home/free".to_owned());
-    let folder = Some(folder.to_owned());
-    assert_eq!(result?, [folder.clone(), None, home, folder, None]);
+    let [folder, sharp] = [folder, sharp].map(|folder| Some(folder.to_owned()));
+    let expected = [
+        folder.clone(),
+        None,
+        home,
+        folder,
+        None,
+        sharp.clone(),
+        sharp,
+    ];
+    assert_eq!(result?, expected);
     Ok(())
 }
 
