@@ -774,6 +774,7 @@ Shell 命令	Shell command
 自定义值	Custom
 日期格式	Date format
 更新检查间隔	Update check interval
+更新下载并发数	Parallel downloads per update
 有可用更新	Update available
 更新 Arcnix	Software update
 每 3 小时	Every 3 hours

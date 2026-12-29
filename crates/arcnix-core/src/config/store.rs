@@ -779,6 +779,11 @@ impl AppConfig {
             "Invalid update check interval"
         );
         ensure!(
+            (1..=crate::config::preferences::UpdateSettings::MAX_DOWNLOAD_CONCURRENCY)
+                .contains(&self.settings.updates.download_concurrency),
+            "Invalid update download concurrency"
+        );
+        ensure!(
             crate::config::model::AppSettings::RESOURCE_INTERVALS
                 .contains(&self.settings.resource_interval_seconds),
             "资源采样间隔应为 3、5、10 或 30 秒"
@@ -1927,6 +1932,7 @@ mod tests {
         config.settings.logging.timestamps = false;
         config.settings.logging.max_size_mib = 50;
         config.settings.updates.interval_hours = 168;
+        config.settings.updates.download_concurrency = 17;
         config.settings.upload_conflict = Some(crate::config::model::ExistingFileAction::Skip);
         store.save(&config).unwrap();
         let loaded = store.load().unwrap();

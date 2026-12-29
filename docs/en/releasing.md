@@ -99,6 +99,12 @@ in the background. Clicking the icon shows the release notes and progress.
 Once ready, choose **Restart and install** to confirm, or **Later** to defer.
 Automatic download and unattended installation have separate preferences.
 
+On Windows x64, **Settings → Updates → Parallel downloads per update** sets
+the number of HTTP byte ranges for the next manual or automatic download
+(1–20, default 5). Choose 1 for a single request. If the server ignores or
+rejects ranges, Arcnix downloads the whole package in one request. The full
+package must pass the same size and SHA-256 checks before installation.
+
 Verified files are staged beside the configuration under `updates`. A trusted
 copy of the current program validates the plan and acknowledges readiness before
 the current process exits. Installation requires no SSH connection, no pending transfers or tasks, and no unsaved editor work.
