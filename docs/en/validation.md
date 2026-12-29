@@ -6,6 +6,7 @@ In progress. Checked with automated tests on macOS ARM64, and against the dispos
 
 - **The tab for a command.** With the server's own tmux, a tab for a folder that is gone went to the home folder; it ends now, as it does without tmux (`a_command_tab_starts_only_in_its_folder`). A command whose tab fails is typed nowhere, also not when the tab is reconnected.
 - **Folders.** On the server, a folder that is missing, one the account may not enter and a file each leave the dialog open and open no tab; one with spaces, Chinese and a quote in its name arrives as it is (`the_dialog_works_with_a_real_server`). An answer that comes after the dialog was closed, the folder was edited or another account came to the front opens nothing.
+- **Files.** The menu entry shows for a folder and for the folder that is open, and not for a file, a link, several items or a name a terminal can't take. The dialog keeps the folder that was selected.
 
 ## Octoscode in App Center, M1 (2026-12-29)
 

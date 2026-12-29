@@ -1,6 +1,8 @@
 //! Shared file actions for pointer and keyboard context menus.
 use arcnix_core::desktop::desktop_shortcuts::{Action as Shortcut, Scheme};
+use arcnix_core::software::user_apps::UserApp;
 
+use crate::software::user_apps_ui::{self, Folder};
 use crate::*;
 
 #[derive(Clone)]
@@ -140,6 +142,42 @@ fn terminal_action(ui: Ui) -> impl Widget {
             }
         },
     )
+}
+/// The folder an application is opened in from here: the one that is selected, or the one that is
+/// shown when nothing is. Unlike a terminal, it is not opened beside a file or behind a link.
+fn user_app_folder(s: &State) -> Option<String> {
+    if !workspace::ready(s, true) || files_tabs::trash_active(s) {
+        return None;
+    }
+    let folder = if has_item(s, true) {
+        let entry = single(s, true)?;
+        (entry.is_dir && !entry.is_symlink).then_some(entry.path)?
+    } else if s.remote_selection.is_empty() {
+        s.remote_path.clone()
+    } else {
+        return None;
+    };
+    terminal::directory_supported(&folder).then_some(folder)
+}
+fn user_app_available(s: &State) -> bool {
+    user_apps_ui::shortcut(s, UserApp::Octoscode) && user_app_folder(s).is_some()
+}
+fn user_app_action(ui: Ui) -> impl Widget {
+    when(ui.state.map(user_app_available), move || {
+        let open = ui.clone();
+        action(
+            &ui,
+            true,
+            "Open Octoscode in this folder",
+            |s, _| user_app_available(s),
+            move || {
+                // What is selected now, not when the menu was drawn.
+                if let Some(folder) = open.state.with(user_app_folder) {
+                    open.launch_user_app(UserApp::Octoscode, Folder::At(folder));
+                }
+            },
+        )
+    })
 }
 fn has_item(s: &State, remote: bool) -> bool {
     s.file_context
@@ -700,8 +738,12 @@ fn item_actions(ui: Ui, remote: bool) -> impl Widget {
                     && !(s.workspace_page.is_files()
                         && single(s, true).is_some_and(|f| f.is_dir && !f.is_symlink))
             }),
-            move || terminal_action(ui.clone()),
+            {
+                let ui = ui.clone();
+                move || terminal_action(ui.clone())
+            },
         ),
+        remote.then(|| user_app_action(ui)),
     ))
 }
 
@@ -709,7 +751,7 @@ fn remote_tools(ui: Ui) -> impl Widget {
     let state = ui.state;
     when(
         state.map(|s| !has_item(s, true) && terminal_directory(s).is_some()),
-        move || menu_group(terminal_action(ui.clone())),
+        move || menu_group((terminal_action(ui.clone()), user_app_action(ui.clone()))),
     )
 }
 
@@ -1149,4 +1191,150 @@ pub(crate) fn dialogs(ui: Ui) -> impl Widget {
             },
         ),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use arcnix_core::software::octoscode::{Found, Program};
+
+    use super::*;
+    use crate::automation::copilot_panel::tests::Bench;
+
+    const LABEL: &str = "Open Octoscode in this folder";
+
+    fn entry(name: &str, is_dir: bool, is_symlink: bool) -> FileEntry {
+        FileEntry {
+            hidden_attribute: false,
+            name: name.into(),
+            path: format!("/srv/{name}"),
+            is_dir,
+            is_symlink,
+            size: 0,
+            modified: None,
+            permissions: None,
+        }
+    }
+
+    fn found() -> Found {
+        let program = |path: &str| {
+            Some(Program {
+                path: path.into(),
+                version: None,
+                owner: Default::default(),
+            })
+        };
+        Found {
+            root: Some(false),
+            account: "arcnix".into(),
+            home: "/home/arcnix".into(),
+            system: "Linux".into(),
+            machine: "x86_64".into(),
+            glibc: Some((2, 39)),
+            checked: false,
+            octoscode: program("/home/arcnix/.local/bin/octoscode"),
+            octos: program("/home/arcnix/.octos/bin/octos"),
+            unfinished: false,
+            blocked: false,
+        }
+    }
+
+    /// The menu of the server's files, with Octoscode found for the account.
+    fn bench() -> Bench {
+        let bench = Bench::showing(|ui| context_actions(ui, true));
+        bench.ui.state.revise(|s| {
+            s.workspace_page = WorkspacePage::Files(1);
+            s.sftp_available = true;
+            s.remote_ready = true;
+            s.remote_path = "/srv".into();
+            s.remote = vec![
+                entry("商城 it's ", true, false),
+                entry("notes.txt", false, false),
+                entry("link", true, true),
+                entry("bad\nname", true, false),
+            ];
+            s.octoscode_discovery.answer_for_test(found());
+        });
+        bench
+    }
+
+    fn select(bench: &Bench, names: &[&str]) {
+        bench.ui.state.revise(|s| {
+            s.dialog = None;
+            s.remote_selection = names.iter().map(|name| format!("/srv/{name}")).collect();
+            s.file_menu = Some(true);
+            s.file_context = Some(Target {
+                remote: true,
+                item: !names.is_empty(),
+            });
+        });
+    }
+
+    /// Only one real folder, or the one that is shown when nothing is selected. A terminal is
+    /// still offered beside a file, as before.
+    #[test]
+    fn octoscode_opens_only_in_a_folder() {
+        let bench = bench();
+        let state = bench.ui.state;
+        for (names, folder) in [
+            (&["商城 it's "][..], Some("/srv/商城 it's ")),
+            (&[], Some("/srv")),
+            (&["notes.txt"], None),
+            (&["link"], None),
+            (&["bad\nname"], None),
+            (&["商城 it's ", "notes.txt"], None),
+        ] {
+            select(&bench, names);
+            state.with(|s| assert_eq!(user_app_folder(s).as_deref(), folder, "{names:?}"));
+            assert_eq!(
+                bench.offers(LABEL),
+                folder.is_some() && octoscode_ui::AVAILABLE,
+                "{names:?}"
+            );
+        }
+        select(&bench, &["notes.txt"]);
+        state.with(|s| assert_eq!(terminal_directory(s).as_deref(), Some("/srv")));
+        assert!(bench.offers("在此处打开终端") || bench.offers("Terminal here"));
+
+        // Not in the trash, before the folder has been read, or for what was not found.
+        select(&bench, &[]);
+        state.revise(|s| s.remote_ready = false);
+        assert!(!bench.offers(LABEL));
+        state.revise(|s| {
+            s.remote_ready = true;
+            s.octoscode_discovery.answer_for_test(Found {
+                octoscode: None,
+                ..found()
+            });
+        });
+        assert!(!bench.offers(LABEL));
+    }
+
+    /// The dialog gets the folder that was selected, exactly, whatever the terminal is in and
+    /// wherever the person goes in Files meanwhile.
+    #[test]
+    fn the_selected_folder_is_the_one_that_is_reviewed() {
+        let bench = bench();
+        let state = bench.ui.state;
+        select(&bench, &["商城 it's "]);
+        if !octoscode_ui::AVAILABLE {
+            assert!(!bench.offers(LABEL));
+            let folder = Folder::At("/srv".into());
+            bench.ui.launch_user_app(UserApp::Octoscode, folder);
+            state.with(|s| {
+                assert!(s.dialog.is_none() && s.octoscode.folder_for_test().is_empty());
+            });
+            return;
+        }
+        bench.press(LABEL);
+        state.with(|s| {
+            assert!(s.file_menu.is_none() && s.dialog == Some(Dialog::Octoscode));
+            assert_eq!(s.octoscode.folder_for_test(), "/srv/商城 it's ");
+            assert_eq!(s.terminal.session_count(), 0);
+        });
+        state.revise(|s| {
+            s.remote_path = "/tmp".into();
+            s.remote_selection.clear();
+        });
+        state.with(|s| assert_eq!(s.octoscode.folder_for_test(), "/srv/商城 it's "));
+    }
 }

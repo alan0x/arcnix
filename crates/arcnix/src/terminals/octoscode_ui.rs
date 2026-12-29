@@ -70,7 +70,7 @@ pub(crate) struct Discovery {
     check_error: String,
     /// The line of an installation was typed into a terminal. Whether it ran is not known.
     installing: bool,
-    /// Look once more when App Center shows again.
+    /// Look once more when something other than the terminal is in front again.
     look_again: bool,
     /// The server said that its system is none Octoscode runs on.
     unsupported: bool,
@@ -156,6 +156,13 @@ pub(crate) struct View {
     /// The line that runs the saved script, until its tab is open.
     installer: Option<String>,
     error: String,
+}
+
+#[cfg(test)]
+impl View {
+    pub(crate) fn folder_for_test(&self) -> &str {
+        &self.directory
+    }
 }
 
 /// Whether the server's system is one Octoscode runs on; `None` until that is known. It is the
@@ -338,24 +345,23 @@ pub(crate) fn problem(s: &State) -> Option<&'static str> {
 }
 
 impl Ui {
-    /// Looks for Octoscode where it matters, once for each connection: when App Center or a
-    /// terminal is in front. After an installation was typed, App Center looks once more.
+    /// Looks for Octoscode once for each connection, when the server's desktop is in front: its
+    /// entries are in many places there. After an installation was typed in a terminal, it looks
+    /// once more when the person leaves that.
     pub(crate) fn octoscode_enter(&self) {
         let look = self.state.revise(|s| {
-            if !may_look(s) || !navigation::workspace_visible(s) {
+            // The desktop itself is no workspace page.
+            let shown = server_desktop::visible(s) || navigation::workspace_visible(s);
+            if !may_look(s) || !shown {
                 return false;
             }
             let page = s.workspace_page.base();
             let known = &mut s.octoscode_discovery;
-            match page {
-                WorkspacePage::AppCenter => {
-                    known.untouched() || !known.searching() && std::mem::take(&mut known.look_again)
-                }
-                WorkspacePage::Terminal => {
-                    known.look_again |= known.installing;
-                    known.untouched()
-                }
-                _ => false,
+            if page == WorkspacePage::Terminal {
+                known.look_again |= known.installing;
+                known.untouched()
+            } else {
+                known.untouched() || !known.searching() && std::mem::take(&mut known.look_again)
             }
         });
         if look {
@@ -1452,9 +1458,10 @@ mod tests {
         state.with(|s| assert!(!showing(s)));
     }
 
-    /// It is looked for once, where it matters, and once more after an installation was typed.
+    /// It is looked for once on each connection's desktop, and once more after an installation was
+    /// typed. Looking at other pages asks for nothing.
     #[test]
-    fn it_is_looked_for_only_where_it_matters() {
+    fn it_is_looked_for_once_and_after_an_installation() {
         let bench = Bench::new();
         let asked = worker(&bench);
         let state = bench.ui.state;
@@ -1464,10 +1471,23 @@ mod tests {
             bench.ui.octoscode_enter();
             state.revise(|s| s.octoscode_discovery.pending.take().is_some())
         };
-        assert!(!asks(WorkspacePage::Desktop) && !asks(WorkspacePage::Monitor));
-        assert_eq!(asks(WorkspacePage::AppCenter), AVAILABLE);
-        assert_eq!(asks(WorkspacePage::Terminal), AVAILABLE, "no answer yet");
-        assert_eq!(asked(), if AVAILABLE { 2 } else { 0 });
+        let pages = [
+            WorkspacePage::Desktop,
+            WorkspacePage::Files(1),
+            WorkspacePage::AppCenter,
+            WorkspacePage::Terminal,
+        ];
+        for page in pages {
+            assert_eq!(asks(page), AVAILABLE, "no answer yet");
+        }
+        assert_eq!(asked(), if AVAILABLE { pages.len() } else { 0 });
+        // One that is under way is enough, whatever is in front.
+        for page in pages {
+            state.revise(|s| s.workspace_page = page);
+            bench.ui.octoscode_enter();
+        }
+        assert_eq!(asked(), usize::from(AVAILABLE));
+        state.revise(|s| s.octoscode_discovery.pending = None);
         // Nor does refreshing App Center ask for it in a build without the feature.
         bench.ui.app_center_refresh_all();
         assert_eq!(asked(), usize::from(AVAILABLE));
@@ -1477,15 +1497,19 @@ mod tests {
             return;
         }
         state.revise(|s| s.octoscode_discovery.answer_for_test(missing()));
-        assert!(!asks(WorkspacePage::AppCenter) && !asks(WorkspacePage::Terminal));
+        assert!(!pages.into_iter().any(asks));
         state.with(|s| assert!(!shortcut(s), "no button without the program"));
+        // Nor after a search that failed: the person looks again, not each new page.
+        answer(&bench, Err("Timed out".into()));
+        assert!(!pages.into_iter().any(asks));
         state.revise(|s| {
             s.octoscode_discovery.installing = true;
             s.octoscode_discovery.look_again = true;
         });
         assert!(asks(WorkspacePage::AppCenter) && !asks(WorkspacePage::AppCenter));
         // Back from the terminal: it may have ended by now.
-        assert!(!asks(WorkspacePage::Terminal) && asks(WorkspacePage::AppCenter));
+        assert!(!asks(WorkspacePage::Terminal) && asks(WorkspacePage::Files(1)));
+        assert!(!asks(WorkspacePage::Files(1)) && !asks(WorkspacePage::AppCenter));
         state.revise(|s| s.octoscode_discovery.answer_for_test(installed()));
         state.with(|s| assert!(shortcut(s)));
         state.revise(|s| s.local_desktop = Some(crate::local_desktop::Target::Native));
