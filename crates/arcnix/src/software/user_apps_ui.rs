@@ -4,8 +4,11 @@
 //!
 //! App Center knows them only as a [`UserApp`]. The functions it calls ask the application that is
 //! meant; Octoscode, below them, is the only one so far.
-use arcnix_core::software::octoscode::Program;
+use std::cmp::Ordering;
+
+use arcnix_core::software::octoscode::{Found, Program};
 use arcnix_core::software::octoscode_install::{OCTOS_VERSION, OCTOSCODE_VERSION, Refusal};
+use arcnix_core::software::octoscode_management::Hold;
 use arcnix_core::software::octoscode_records::{Component, Owner};
 use arcnix_core::software::user_apps::{Action, Decision, Status, UserApp};
 
@@ -28,6 +31,11 @@ const RECORDED: &str =
 const MANAGED: &str = "The installed files match the Arcnix installation record.";
 const MISMATCH: &str = "The installed files differ from the installation record. Arcnix will not manage this installation.";
 const UNRECOGNIZED: &str = "There is an installation record that this version of Arcnix does not recognize. Arcnix will not manage this installation.";
+const SAME_VERSION: &str = "This is the version that Arcnix installs.";
+const UPDATE_OUTSIDE: &str = "Update this copy the way it was installed.";
+const UPDATE_GLIBC: &str =
+    "The newer version needs a newer system, such as Ubuntu 24.04 or Debian 13.";
+const UPDATE_OCTOS_FIRST: &str = "The newer Octoscode needs a newer Octos. Update Octos first.";
 const WAITING: &str = "The installation is in a terminal tab and runs once you press Enter there. When it is done, choose Look again. If you did not run it, you can delete the file ~/.arcnix-octoscode.* it left in the home folder.";
 
 /// Where an application is to start. Whoever opens it says so: it is never guessed later.
@@ -224,6 +232,30 @@ fn scope(s: &State) -> Option<&'static str> {
     (!never).then_some(SCOPE)
 }
 
+/// How the version that was checked compares with the one Arcnix installs. That one was reviewed
+/// with this Arcnix: whether its publisher has a newer one is not asked, and not said.
+fn newer(found: &Found, component: Component) -> Vec<String> {
+    let version = match found.compared(component) {
+        None => return Vec::new(),
+        Some((_, Ordering::Equal)) => return vec![SAME_VERSION.into()],
+        Some((version, Ordering::Less)) => {
+            return vec![format!(
+                "It is newer than version {version}, which Arcnix installs."
+            )];
+        }
+        Some((version, Ordering::Greater)) => version,
+    };
+    let mut lines = vec![format!("Version {version} is available from Arcnix.")];
+    lines.extend(match found.update(component) {
+        Err(Hold::External) => Some(UPDATE_OUTSIDE.to_owned()),
+        Err(Hold::Glibc) => Some(UPDATE_GLIBC.into()),
+        Err(Hold::OldOctos) => Some(UPDATE_OCTOS_FIRST.into()),
+        // Why Arcnix does not manage it is said already.
+        _ => None,
+    });
+    lines
+}
+
 /// What there is of a program, or what would be installed: the same plan the review shows.
 fn component(s: &State, component: Component) -> Vec<String> {
     let Some(found) = s.octoscode_discovery.found() else {
@@ -234,7 +266,9 @@ fn component(s: &State, component: Component) -> Vec<String> {
             Some(version) => format!("Version {version} · {}", program.path),
             None => program.path.clone(),
         };
-        return vec![version, owner(program).into()];
+        let mut lines = vec![version, owner(program).into()];
+        lines.extend(newer(found, component));
+        return lines;
     }
     let version = match component {
         Component::Octoscode => OCTOSCODE_VERSION,
@@ -401,8 +435,7 @@ fn octoscode_details(ui: Ui) -> impl Widget {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use arcnix_core::software::octoscode::Found;
-    use arcnix_core::software::octoscode_records::RELEASES;
+    use arcnix_core::software::octoscode_records::{RELEASES, Release};
 
     use super::*;
 
@@ -427,6 +460,20 @@ pub(crate) mod tests {
             unfinished: false,
             blocked: false,
         }
+    }
+
+    /// A package of an earlier version than those Arcnix installed.
+    pub(crate) fn old_release(component: Component, version: &'static str) -> &'static Release {
+        let mut releases = RELEASES.iter();
+        let known = releases.find(|release| release.component == component);
+        let known = known.unwrap();
+        Box::leak(Box::new(Release {
+            component,
+            version,
+            machine: known.machine,
+            archive: known.archive,
+            files: known.files,
+        }))
     }
 
     fn state(found: Found) -> State {
@@ -591,9 +638,49 @@ pub(crate) mod tests {
         state.with(|s| assert_eq!(decision(s, APP).action, Action::Explain));
     }
 
+    /// What there is to say about versions once they were checked, for a copy of Arcnix's own and
+    /// for any other.
+    #[test]
+    fn it_says_how_the_version_that_is_there_compares() {
+        let says = |owner: Owner, version: Option<&str>, octos: &str| {
+            let mut found = found(true, true);
+            let program = found.octoscode.as_mut().unwrap();
+            (program.owner, program.version) = (owner, version.map(|v| v.parse().unwrap()));
+            found.octos.as_mut().unwrap().version = octos.parse().ok();
+            component(&state(found), Component::Octoscode).split_off(2)
+        };
+        let available = format!("Version {OCTOSCODE_VERSION} is available from Arcnix.");
+        let ours = old_release(Component::Octoscode, "0.3.0");
+        let owner = Owner::Managed(ours);
+        assert_eq!(says(owner, Some("0.3.0"), "2.0.3"), [&*available]);
+        assert_eq!(
+            says(owner, Some("0.3.0"), "1.0.0"),
+            [&*available, UPDATE_OCTOS_FIRST]
+        );
+        assert_eq!(
+            says(Owner::External, Some("0.3.0"), "2.0.3"),
+            [&*available, UPDATE_OUTSIDE]
+        );
+        assert_eq!(
+            says(Owner::Mismatch, Some("0.3.0"), "2.0.3"),
+            [&*available],
+            "why it is not managed is said above"
+        );
+        assert_eq!(says(owner, Some("0.3.1"), "2.0.3"), [SAME_VERSION]);
+        let newer = "It is newer than version 0.3.1, which Arcnix installs.";
+        assert_eq!(says(Owner::External, Some("0.4.0"), "2.0.3"), [newer]);
+        assert!(says(owner, None, "2.0.3").is_empty(), "nothing is guessed");
+    }
+
     #[test]
     fn every_line_is_translated() {
         let lines = [
+            SAME_VERSION,
+            UPDATE_OUTSIDE,
+            UPDATE_GLIBC,
+            UPDATE_OCTOS_FIRST,
+            "Version 0.3.1 is available from Arcnix.",
+            "It is newer than version 0.3.1, which Arcnix installs.",
             SCOPE,
             RUNS_IN,
             AI_PROVIDER,

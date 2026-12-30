@@ -41,8 +41,8 @@ const OCTOS_GLIBC: (u32, u32) = (2, 38);
 const OCTOSCODE_SPACE: u32 = 100_000;
 const OCTOS_SPACE: u32 = 600_000;
 
-/// The package of `component` that Arcnix installs on `machine`.
-fn package(component: Component, machine: &str) -> Option<&'static Release> {
+/// The package of `component` that Arcnix installs on `machine`: the one that was reviewed last.
+pub(super) fn package(component: Component, machine: &str) -> Option<&'static Release> {
     let version = match component {
         Component::Octoscode => OCTOSCODE_VERSION,
         Component::Octos => OCTOS_VERSION,
@@ -58,14 +58,14 @@ fn package(component: Component, machine: &str) -> Option<&'static Release> {
 pub struct Requirements {
     pub glibc: (u32, u32),
     /// Free space, in KiB.
-    space: u32,
+    pub(super) space: u32,
     /// The programs it calls that a server may lack, other than curl or wget.
     pub tools: &'static [&'static str],
 }
 
 impl Requirements {
-    /// For the installation of these two, of which one at least is missing.
-    fn new(octoscode: bool, octos: bool) -> Self {
+    /// For putting these two in place, one of them at least.
+    pub(super) fn new(octoscode: bool, octos: bool) -> Self {
         Self {
             glibc: if octos { OCTOS_GLIBC } else { OCTOSCODE_GLIBC },
             space: if octos { OCTOS_SPACE } else { OCTOSCODE_SPACE },

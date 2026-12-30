@@ -338,7 +338,16 @@ Octoscode 是一个带终端界面的独立编程代理。Copilot 属于 Arcnix�
 - **一次一个。**脚本运行期间持有记录旁边的 `lock` 文件夹，因此两个窗口无法同时安装。`kill -9` 或断电后它会保留，应用中心会加以说明，并由用户自行移除。不会根据时间自动移除它。它存在期间不提供安装。
 - **不替换旧的 Octos。**如果检查表明 Octos 过旧，在服务器上解决之前不会提供安装。
 - **要求。**Octos 需要 glibc 2.38（Ubuntu 24.04、Debian 13），仅缺少 Octoscode 时需要 2.35；600 MB 可用空间，仅安装 Octoscode 时为 100 MB；curl 或 wget、tar，安装 Octos 需要 gzip，安装 Octoscode 需要 xz。页面和脚本使用同一份要求（`Requirements`）。对于较旧的系统、musl 和其他处理器，对话框会说明原因。
+- **新版本。**见下文。新增软件包时还需注意一点：如果新的 Octoscode 需要更新的 Octos，请提高 `OLDEST_OCTOS`。
 - **移除。**Arcnix 目前不会更新或移除它。结束 `octos` 进程，然后删除上述两个路径和安装记录。`~/.octos` 还保存着 Octos 的配置文件、会话和服务商密钥。
+
+#### 更新
+
+`software/octoscode_management.rs` 分别针对 Octoscode 和 Octos 判断可以更改什么（`Found::update`）。
+
+- **先看归属。**只有带有 Arcnix 自己的记录、且文件在上次检查中与记录一致的程序才能更新（`Owner::Managed`）。另一个程序的归属不影响判断。以其他方式安装、与记录不同或记录无法识别的副本只会得到说明。
+- **什么算更新。**此版本 Arcnix 所安装的版本，并且高于检查到的版本。它随此版本 Arcnix 一起经过审核。不会询问发布者，因此页面只说明 Arcnix 提供什么版本，从不声称某个版本是最新的。绝不会用相同或更旧的版本替换现有版本。
+- **要求。**glibc 要求与安装该程序时相同。如果已知现有的 Octos 过旧，则不提供更新的 Octoscode：无论由谁安装，都要先处理 Octos。
 
 ### 在这台电脑上使用 Copilot（M3b）
 

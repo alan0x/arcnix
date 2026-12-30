@@ -4910,6 +4910,12 @@ AI 服务商	AI provider
 已安装的文件与安装记录不同。Arcnix 不会管理此安装。	The installed files differ from the installation record. Arcnix will not manage this installation.
 存在此版本的 Arcnix 无法识别的安装记录。Arcnix 不会管理此安装。	There is an installation record that this version of Arcnix does not recognize. Arcnix will not manage this installation.
 安装未完成	Installation unfinished
+这是 Arcnix 所安装的版本。	This is the version that Arcnix installs.
+Arcnix 提供版本 {version}。	Version {version} is available from Arcnix.
+它比 Arcnix 所安装的版本 {version} 更新。	It is newer than version {version}, which Arcnix installs.
+请按照当初的安装方式更新此副本。	Update this copy the way it was installed.
+较新的版本需要更新的系统，例如 Ubuntu 24.04 或 Debian 13。	The newer version needs a newer system, such as Ubuntu 24.04 or Debian 13.
+较新的 Octoscode 需要更新的 Octos。请先更新 Octos。	The newer Octoscode needs a newer Octos. Update Octos first.
 Arcnix 之外	Outside Arcnix
 安装范围	Installation scope
 安装给	Installed for

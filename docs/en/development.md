@@ -338,7 +338,16 @@ When Octoscode or Octos is missing, App Center and the dialog offer **Review ins
 - **One at a time.** The script holds the folder `lock` next to the records, so two windows cannot install at once. After `kill -9` or a power loss it stays, App Center says so, and the person removes it. Nothing removes it by age. While it is there, no installation is offered.
 - **An old Octos is not replaced.** If the check showed that Octos is too old, no installation is offered until that is solved on the server.
 - **Requirements.** glibc 2.38 for Octos (Ubuntu 24.04, Debian 13) or 2.35 when only Octoscode is missing; 600 MB of free space, or 100 MB for Octoscode alone; curl or wget, tar, gzip for Octos and xz for Octoscode. The page and the script take them from the same place (`Requirements`). Older systems, musl and other processors get an explanation instead.
+- **Newer versions.** See below. A new package needs one entry more: raise `OLDEST_OCTOS` if the new Octoscode needs a newer Octos.
 - **Removing it.** Arcnix does not update or remove it yet. End the `octos` process, then delete the two paths above and the records. `~/.octos` also holds Octos's profiles, sessions and provider key.
+
+#### Updating it
+
+`software/octoscode_management.rs` says what may be changed, for Octoscode and Octos one by one (`Found::update`).
+
+- **Whose it is comes first.** Only a program with Arcnix's own record, whose files matched it in the last check, can be updated (`Owner::Managed`). The other program's owner plays no part. A copy that was installed otherwise, that differs from its record, or whose record is not known gets an explanation and nothing else.
+- **What counts as an update.** The version this Arcnix installs, if it is higher than the one that was checked. It was reviewed with this Arcnix. The publisher is not asked, so the page says what is available from Arcnix, and never that something is the newest. The same or an older version never replaces what is there.
+- **What it needs.** The same glibc as an installation of that program. A newer Octoscode is not offered while the Octos that is there is known to be too old: that comes first, whoever installed it.
 
 ### Copilot on this computer (M3b)
 
