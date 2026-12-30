@@ -146,7 +146,7 @@ fn taken_meanwhile(
     let place = place.replace("NAME", name);
     let real = match tool {
         "curl" => "cat \"$HOME/stub/archive\" #",
-        _ => "/usr/bin/tar",
+        _ => &*format!("/usr/bin/{tool}"),
     };
     let text = format!(
         "#!/bin/sh\nfor last; do :; done\ncase $last in *{member})\n    set -- \"$HOME/{}/change\"/{place} \"$@\"\n    echo mine > \"$HOME/stub/mine\"; ls -i \"$HOME/stub/mine\" | cut -d' ' -f1 > \"$HOME/stub/number\"\n    echo \"$1\" > \"$HOME/stub/place\"; mv -f \"$HOME/stub/mine\" \"$1\"; shift;;\nesac\nexec {real} \"$@\"\n",
@@ -341,6 +341,14 @@ fn update(component: Component, account: &str, server: &Server) -> Result<()> {
     for (tool, member, place) in [
         ("curl", "", "new/NAME"),
         ("curl", "", "new.tar.*"),
+        ("curl", "", "record.json"),
+        ("curl", "", "step"),
+        ("cp", "/change/copy", "copy"),
+        (
+            "mv",
+            &*format!("/change/out/{}", component.name()),
+            "out/NAME",
+        ),
         ("tar", last, &*format!("new/{last}")),
     ] {
         taken_meanwhile(server, component, &script, (tool, member), place)?;

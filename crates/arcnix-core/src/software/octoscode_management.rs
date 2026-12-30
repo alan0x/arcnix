@@ -354,22 +354,26 @@ sum_of() {
 # Moves $1 to $2, if it is the very file $3 and $4, one of the four above, says so of its contents.
 # It is looked at before and after: what someone else put there, or wrote into it, goes back.
 take() {
-    nothing "$2" && [ -z "$(folders_fault)" ] || return 1
-    [ "$1" -ef "$3" ] && "$4" "$1" "$5" || return 1
-    mv -T "$1" "$2" || return 1
+    [ -z "$(folders_fault)" ] && [ "$1" -ef "$3" ] && "$4" "$1" "$5" && nothing "$2" || return 1
+    # Not onto what came there since. Some versions of `mv` say nothing of that.
+    mv -T -n "$1" "$2" || return 1
     if [ "$2" -ef "$3" ] && "$4" "$2" "$5"; then return 0; fi
-    if ln -T "$2" "$1"; then rm -f "$2"; fi
+    if nothing "$1" && ln -T "$2" "$1"; then rm -f "$2"; fi
     return 1
 }
 # Copies $1 to $2, which is there only once it is whole and $3 says so of it. Not a second name: what
 # is written into the one does not change the other.
 copy() {
     drop copy || return 1
-    cp -p "$1" "$change/copy" && settle "$change/copy" && "$3" "$change/copy" "$4" &&
-        ln -T "$change/copy" "$2"
-    copied=$?
-    rm -f "${change:?}/copy"
-    return "$copied"
+    # Not onto what came there since. Some versions of `cp` warn that others differ in this.
+    cp -pn "$1" "$change/copy" 2>/dev/null && settle "$change/copy" &&
+        "$3" "$change/copy" "$4" && ln -T "$change/copy" "$2" || :
+    if [ "$change/copy" -ef "$2" ]; then
+        rm -f "${change:?}/copy"
+        return
+    fi
+    drop copy || :
+    return 1
 }
 # Whether nothing runs these programs, by the files in the folders $@. A program goes on with the
 # files it was started from, so one that runs now would be of another version than the rest.
@@ -412,7 +416,7 @@ finish() {
     trap '' HUP INT PIPE TERM
     if [ -n "$draft" ]; then
         if [ "$draft" -ef "$journal" ]; then at=prepared; fi
-        rm -f "$draft"
+        if begins "$draft" entry prepared; then rm -f "$draft"; fi
     fi
     # What is said if all is as it should be, and before the list of what is not.
     well='' faults=''
@@ -421,7 +425,7 @@ finish() {
         '') if [ -n "$locked" ]; then rmdir "${store:?}/lock"; fi ;;
         prepared)
             well="{untouched}"
-            stuck="Nothing was changed by this, but what it has copies of is not there any more. They are kept:"
+            stuck="Nothing that is installed was changed by this. But not all is as this left it, so nothing was cleared:"
             faults=$(faults_unchanged)
             ;;
         committed)
@@ -470,6 +474,13 @@ begins() {
     start=$("$@" 2>/dev/null | head -c "$((size))" | sha256sum)
     [ "${start%% *}" = "$whole" ]
 }
+# Whether the file $1 has just what the rest of this prints.
+has() {
+    written=$1
+    shift
+    printed=$("$@" | sha256sum)
+    [ "$(sum_of "$written")" = "${printed%% *}" ]
+}
 # Whether a copy was being written: the beginning of one of the files that are copied.
 is_begun_copy() {
     for source in seen old; do
@@ -502,7 +513,7 @@ is_own() {
 has_number() { grep -qxF "$1 $(number_of "$2")" "$change/made"; }
 # Whether the download is there, all of it. Nothing is unpacked before that.
 is_loaded() { [ "$(sum_of "$change/{archive_file}")" = {archive_sum} ]; }
-# Whether all that is new is there. The record of it is written after that, and the copies after the
+{unpacked_file}# Whether all that is new is there. The record of it is written after that, and the copies after the
 # record.
 is_unpacked() {
     for unpacked in $new; do plain_file "$change/new/$unpacked" || return 1; done
@@ -541,11 +552,13 @@ expected() {
                 { [ "$at" = prepared ] && is_own "$file" "$spot"; } || is_loaded
             }
             ;;
-        # Whole, or the very file that was made for it: empty, or with what it is unpacked from.
+        # Whole, or the very file that was made for it: empty, or with the beginning of what belongs
+        # there.
         new/*)
             if [ "$at" = prepared ]; then
-                { is_own "$file" "$spot" && { [ ! -s "$spot" ] || is_loaded; }; } ||
-                    { plain_file "$change/{archive_file}" && is_new "$spot" "$file"; }
+                { plain_file "$change/{archive_file}" && is_new "$spot" "$file"; } ||
+                    { is_own "$file" "$spot" && [ ! -s "$spot" ]; } ||
+                    { is_own "$file" "$spot" && is_loaded && begins "$spot" unpacked_file "$file"; }
             else
                 is_new "$spot" "$file"
             fi
@@ -576,10 +589,11 @@ expected() {
         *) return 1 ;;
     esac
 }
-# Of the folders, and of all that is in the one of this change. A name with a line break in it is none
+# Of the folders, of the journal, and of all that is in the folder of this change. A name with a line break in it is none
 # of this change's. It is told with a question mark there.
 faults_work() {
     folders_fault
+    nothing "$journal" || has "$journal" entry "$at" || tell "$journal"
     if nothing "$change"; then return; fi
     if ! plain_folder "$change"; then
         tell "$change"
@@ -700,7 +714,7 @@ put_back() {
 # Clears what this change made for itself, the last first, so that what is left if this is cut off is
 # what an earlier moment had. The journal goes after what it is needed for.
 clean() {
-    if clear_change && rm -f "$journal"; then
+    if clear_change && { nothing "$journal" || has "$journal" entry "$at"; } && rm -f "$journal"; then
         if [ -d "$store/lock" ]; then rmdir "$store/lock"; fi
     else
         echo "What this change left in $store could not all be cleared. The rest is kept. Choose Look again in Arcnix"
@@ -773,15 +787,29 @@ for name in $old; do size=$((size + $(wc -c <"$app/$name") / 1024 + 1)); done
 free=$(df -Pk "$HOME" | awk 'NR == 2 { print $4 }')
 [ "$free" -ge "$size" ] || fail "$((size / 1000)) MB of free space is needed"
 
+# Writes what the rest of this prints into the new file $1 of this change, and never into one that is
+# there.
+create() {
+    created="$change/$1"
+    shift
+    nothing "$created" || fail "$created is there already. It is unchanged"
+    (set -C && "$@" >"$created") && settle "$created" && has "$created" "$@" ||
+        fail "$created cannot be written"
+}
+# Notes in the journal that this has come to the step $1, if it still says what was noted before.
 note() {
-    entry "$1" >"$change/step" && settle "$change/step" && mv -f "$change/step" "$journal" || return 1
+    create step entry "$1"
+    has "$journal" entry "$at" || fail "$journal is not what this wrote. It is unchanged"
+    mv -T -f "$change/step" "$journal" || fail "$journal cannot be written"
     at=$1
     settle "$store"
 }
 draft=$(mktemp "$store/.transaction.XXXXXX")
 install_id=${draft##*.}
-entry prepared >"$draft"
+# It is new. Were it not, this would add to it, and stop.
+entry prepared >>"$draft"
 settle "$draft"
+has "$draft" entry prepared || fail "$draft cannot be written"
 ln -T "$draft" "$journal" || fail "$journal cannot be written"
 at=prepared
 rm -f "$draft"
@@ -798,7 +826,9 @@ done
 ln -T "$record" "$change/seen.json" || fail "$record cannot be backed up"
 copy "$change/seen.json" "$change/old.json" is_record '' || fail "$record was changed meanwhile, or cannot be copied"
 settle "$change/old" "$change"
-note backed-up || fail "$journal cannot be written"
+# While all is still in its place: nothing else is in the way of what comes.
+[ -z "$(faults_unchanged)" ] || fail "not everything is as this left it"
+note backed-up
 
 take_out() { take "$@" || fail "$1 was changed meanwhile, or cannot be moved"; }
 # Whether what was moved away is still that, and so is what is new. Someone may have had it open, and
@@ -820,13 +850,13 @@ done
 check_idle "$change/seen"
 {place}settle "$app"
 check_moved
-note in-place || fail "$journal cannot be written"
+note in-place
 take_out "$record" "$change/out.json" "$change/seen.json" is_record ''
 {place_record}settle "$store"
 check_moved
 is_record "$change/out.json" || fail "$record was changed meanwhile"
 [ -z "$(faults_done)" ] || fail "not everything is as this left it"
-note committed || fail "$journal cannot be written"
+note committed
 "#;
 
 /// What an update needs of the server, for its download.
@@ -842,13 +872,18 @@ for name in $loaded; do
     case $name in *.*) ;; *) chmod 700 "$change/own/$name" ;; esac
 done
 settle "$change/own"
-made_list >"$change/made"
-settle "$change/made" "$change"
+create made made_list
+settle "$change"
 place_of() { if [ "$1" = {archive_file} ]; then echo "$change/$1"; else echo "$change/new/$1"; fi; }
 for name in $loaded; do
     to=$(place_of "$name")
     ln -T "$change/own/$name" "$to" || fail "$to cannot be written"
 done
+"#;
+
+/// For [`LOAD`], and for telling what it began to write.
+const UNPACKED_FILE: &str = r#"# Prints the file $1 of the package.
+unpacked_file() { tar {unpacking} "$change/{archive_file}" --occurrence=1 "{inside}$1"; }
 "#;
 
 /// The download, and what is in it. A name may lead to someone else's file by the time something is
@@ -897,7 +932,7 @@ echo "Unpacking {to}"
 check_made $new
 for name in $new; do
     open_made "$name"
-    tar {unpacking} "$change/{archive_file}" --occurrence=1 "{inside}$name" >&8 || fail "$name cannot be unpacked"
+    unpacked_file "$name" >&8 || fail "$name cannot be unpacked"
     close_made "$name"
 done
 # Compared before any of it is run.
@@ -909,8 +944,7 @@ done
 
 /// After it: all is whole, so its contents tell what it is from here on.
 const UNPACKED: &str = r#"
-new_record >"$change/record.json"
-settle "$change/record.json"
+create record.json new_record
 clear_own || fail "$change/own cannot be cleared"
 "#;
 
@@ -1123,6 +1157,7 @@ impl Change {
             ("{make}", update(MAKE)),
             ("{load}", update(LOAD)),
             ("{unpacked}", update(UNPACKED)),
+            ("{unpacked_file}", update(UNPACKED_FILE)),
             ("{unpacking}", unpacking),
             ("{inside}", &inside),
             ("{address}", &to.map(address).unwrap_or_default()),
@@ -1573,7 +1608,7 @@ pub(super) mod tests {
                 "ln \"$@\""
             };
             let rename = if mac {
-                "if [ \"$1\" = -T ]; then [ ! -d \"$3\" ] || exit 1; shift; fi; /bin/mv \"$@\""
+                "if [ \"$1\" = -T ]; then for to; do :; done; [ ! -d \"$to\" ] || exit 1; shift; fi; /bin/mv \"$@\""
             } else {
                 "mv \"$@\""
             };
@@ -2385,7 +2420,7 @@ fi"#,
         // As the first new file is about to be linked, another one is there.
         let clock = "\"$HOME/.octos/bin/clock\"";
         bench.tools(&format!(
-            "case \"$2\" in */change/out/octos) echo theirs > \"$HOME/t\"; mv -f \"$HOME/t\" {clock};; esac"
+            "case \"$*\" in *' '*/change/out/octos) echo theirs > \"$HOME/t\"; mv -f \"$HOME/t\" {clock};; esac"
         ));
         let (code, said) = bench.update();
         assert_eq!(code, Some(1), "{said}");
@@ -2961,7 +2996,10 @@ fi"#,
         // Cut off while it loads, while it unpacks, and while it writes the new record.
         for (tool, text) in [
             ("curl", "printf part"),
-            ("tar", "printf part"),
+            (
+                "tar",
+                &format!("'{}/tar' \"$@\" | head -c 9", tools().display()),
+            ),
             (
                 "sync",
                 "case \"$*\" in */change/record.json) printf '{\\n  \"sch' > \"$1\";; *) exit;; esac",
@@ -2973,6 +3011,7 @@ fi"#,
             bench.tool(tool, &format!("{text}; kill -9 \"$(cat \"$BENCH/pid\")\""));
             let (code, said) = bench.update();
             assert_eq!(code, None, "{said}");
+            bench.tools("");
             let (code, said) = bench.recover(change);
             assert_eq!(code, Some(0), "{tool}: {said}");
             assert_eq!(bench.tree(), before, "{tool}");
@@ -2989,6 +3028,7 @@ fi"#,
         let kill = "kill -9 \"$(cat \"$BENCH/pid\")\"";
         // The tool that is cut off, what it still does, and the files that are there by then.
         let loading = "printf part";
+        let unpacking = &*format!("'{}/tar' \"$@\" | head -c 9", tools().display());
         let cases = [
             (
                 Component::Octos,
@@ -3002,11 +3042,16 @@ fi"#,
                 loading,
                 ["new.tar.xz", "new/octoscode"],
             ),
-            (Component::Octos, "tar", loading, ["new/clock", "new/octos"]),
+            (
+                Component::Octos,
+                "tar",
+                unpacking,
+                ["new/clock", "new/octos"],
+            ),
             (
                 Component::Octoscode,
                 "tar",
-                loading,
+                unpacking,
                 ["new/octoscode", "own/octoscode"],
             ),
         ];
@@ -3018,6 +3063,7 @@ fi"#,
                     let change = Change::Update(bench.update);
                     bench.tool(tool, &format!("{text}; {kill}"));
                     assert_eq!(bench.update().0, None);
+                    bench.tools("");
                     let paused = bench.tree();
                     let path =
                         |place: &str| bench.home.join(bench.store(&format!("change/{place}")));
@@ -3128,6 +3174,211 @@ fi"#,
                     let (code, said) = bench.recover(change);
                     assert_eq!(code, Some(0), "{case}: {said}");
                     assert_eq!(bench.tree(), before, "{case}");
+                });
+            }
+        });
+    }
+
+    /// The same right after each time that the update looked whether a file is its own, so also
+    /// between the last look and the opening, until the last file is unpacked.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_comes_after_any_look_is_not_written_into() {
+        let next = std::sync::atomic::AtomicUsize::new(2);
+        let stopped = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..6 {
+                scope.spawn(|| {
+                    loop {
+                        let case = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        // Each count for both names of the file.
+                        let (count, place) = (case / 2, ["own/clock", "new/clock"][case % 2]);
+                        let bench = Bench::new(Component::Octos);
+                        let change = bench.store("change");
+                        let path = format!("{change}/{place}");
+                        bench.tool(
+                            "grep",
+                            &format!(
+                                "grep \"$@\"; status=$?\ncase \"$*\" in '-qxF clock '*) if [ ! -e \"$HOME/{change}/record.json\" ]; then echo >> \"$BENCH/looks\"; if [ $(wc -l < \"$BENCH/looks\") -eq {count} ]; then printf 'saved separately' > \"$BENCH/saved\"; mv -f \"$BENCH/saved\" \"$HOME/{path}\"; echo > \"$BENCH/placed\"; fi; fi;; esac\nexit $status"
+                            ),
+                        );
+                        let (code, said) = bench.update();
+                        if !bench.root.path().join("placed").exists() {
+                            assert_eq!(code, Some(0), "{count}: {said}");
+                            break;
+                        }
+                        assert_eq!(code, Some(1), "{count}: {said}");
+                        assert!(said.contains(&format!("/change/{place}")), "{count}: {said}");
+                        assert_eq!(bench.read(&path), "saved separately", "{count}");
+                        assert_eq!(bench.read(".octos/bin/clock"), "clock 9.0.0");
+                        stopped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                });
+            }
+        });
+        // Before the download, before it unpacks, and around the file itself.
+        assert!(stopped.into_inner() >= 14);
+    }
+
+    /// Someone writes into a file that the update made for unpacking, before it is its turn or once
+    /// it is whole. That is not the beginning of what belongs there, so it stays like any other.
+    #[cfg(unix)]
+    #[test]
+    fn what_is_written_into_an_unpacked_file_is_kept() {
+        for (tool, member, how) in [
+            ("curl", "", ">"),
+            ("tar", "clock", ">"),
+            ("tar", "added", ">>"),
+        ] {
+            let bench = Bench::new(Component::Octos);
+            let before = bench.tree();
+            let change = Change::Update(bench.update);
+            let path = bench.store("change/new/clock");
+            bench.tool(
+                tool,
+                &format!(
+                    "for last; do :; done\ncase $last in *{member}) printf 'saved separately' {how} \"$HOME/{path}\";; esac\nexec '{}/{tool}' \"$@\"",
+                    tools().display()
+                ),
+            );
+            let (code, said) = bench.update();
+            assert_eq!(code, Some(1), "{tool} {member}: {said}");
+            assert!(
+                said.contains("/change/new/clock"),
+                "{tool} {member}: {said}"
+            );
+            let kept = bench.tree();
+            for _ in 0..2 {
+                assert!(bench.read(&path).ends_with("saved separately"), "{said}");
+                let (code, said) = bench.recover(change);
+                assert_eq!(code, Some(1), "{tool} {member}: {said}");
+                assert_eq!(bench.tree(), kept, "{tool} {member}");
+            }
+            std::fs::remove_file(bench.home.join(&path)).unwrap();
+            let (code, said) = bench.recover(change);
+            assert_eq!(code, Some(0), "{tool} {member}: {said}");
+            assert_eq!(bench.tree(), before, "{tool} {member}");
+        }
+    }
+
+    /// Someone else's file comes to where a change is about to write, make a name or move
+    /// something: right before that, when it was looked at already. It is never replaced, the
+    /// change stops and undoes itself, and once that file is gone the recovery clears the rest.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_put_in_place_of_a_file_that_came_meanwhile() {
+        let update = [
+            // The tool, what it is called with, and where the file is right before that.
+            ("chmod", "*/own/octos", "made"),
+            ("chmod", "*/own/octos", "own/clock"),
+            ("chmod", "*/own/octos", "new/clock"),
+            ("tar", "*clock", "record.json"),
+            ("ln", "*/seen/octos", "seen/clock"),
+            ("cp", "*/copy", "copy"),
+            ("cp", "*/copy", "old/clock"),
+            ("cp", "*/copy", "out/clock"),
+            ("cp", "*/copy", "gone/clock"),
+            ("cp", "*/copy", "gone.json"),
+            ("mv", "*/out/octos", "step"),
+            ("mv", "*/out/clock", "out/clock"),
+            ("mv", "*/out.json", "out.json"),
+            ("mv", "*/out.json", "step"),
+        ];
+        let removal = [
+            ("ln", "*/seen/octoscode", "step"),
+            ("cp", "*/copy", "copy"),
+            ("cp", "*/copy", "old/octoscode"),
+            ("mv", "*/out/octoscode", "out/octoscode"),
+            ("mv", "*/out/octoscode", "step"),
+            ("mv", "*/out.json", "out.json"),
+        ];
+        let cases = update.map(|case| (Component::Octos, case)).into_iter();
+        let cases = cases.chain(removal.map(|case| (Component::Octoscode, case)));
+        std::thread::scope(|scope| {
+            for (component, (tool, with, place)) in cases {
+                scope.spawn(move || {
+                    let bench = Bench::new(component);
+                    let before = bench.tree();
+                    let change = match component {
+                        Component::Octos => Change::Update(bench.update),
+                        Component::Octoscode => bench.removal(),
+                    };
+                    let path = bench.store(&format!("change/{place}"));
+                    bench.tool(
+                        tool,
+                        &format!(
+                            "case \"$*\" in {with}) [ -e \"$BENCH/placed\" ] || printf 'saved separately' > \"$HOME/{path}\"; echo > \"$BENCH/placed\";; esac\nexec '{}/{tool}' \"$@\"",
+                            tools().display()
+                        ),
+                    );
+                    let case = format!("{component:?} {tool} {with} {place}");
+                    let (code, said) = bench.run(&change.script());
+                    assert_eq!(code, Some(1), "{case}: {said}");
+                    assert!(said.contains(&format!("/change/{place}")), "{case}: {said}");
+                    let kept = bench.tree();
+                    for (path, text) in &before {
+                        assert_eq!(kept.get(path), Some(text), "{case}: {path}: {said}");
+                    }
+                    for _ in 0..2 {
+                        assert_eq!(bench.read(&path), "saved separately", "{case}");
+                        let (code, said) = bench.recover(change);
+                        assert_eq!(code, Some(1), "{case}: {said}");
+                        assert!(said.contains(&format!("/change/{place}")), "{said}");
+                        assert_eq!(bench.tree(), kept, "{case}");
+                    }
+                    std::fs::remove_file(bench.home.join(&path)).unwrap();
+                    let (code, said) = bench.recover(change);
+                    assert_eq!(code, Some(0), "{case}: {said}");
+                    assert_eq!(bench.tree(), before, "{case}");
+                });
+            }
+        });
+    }
+
+    /// The journal is someone else's file by the time a step is noted. It stays, what is installed
+    /// is as before, and all that a recovery needs is kept; with the journal back it goes through.
+    #[cfg(unix)]
+    #[test]
+    fn a_journal_that_was_replaced_is_not_written_over() {
+        // While it is at `prepared`, `backed-up` and `in-place`.
+        let cases = ["*/old.json", "*/out/NAME", "*/out.json"];
+        std::thread::scope(|scope| {
+            for (with, removal) in cases
+                .into_iter()
+                .flat_map(|with| [(with, false), (with, true)])
+            {
+                scope.spawn(move || {
+                    let bench = Bench::new(if removal {
+                        Component::Octoscode
+                    } else {
+                        Component::Octos
+                    });
+                    let before = bench.tree();
+                    let change = if removal {
+                        bench.removal()
+                    } else {
+                        Change::Update(bench.update)
+                    };
+                    let journal = bench.store("transaction.json");
+                    bench.tools(&format!(
+                        "case \"$*\" in {}) [ -e \"$BENCH/aside\" ] || {{ /bin/mv \"$HOME/{journal}\" \"$BENCH/aside\"; printf 'saved separately' > \"$HOME/{journal}\"; }};; esac",
+                        with.replace("NAME", change.before().component.name())
+                    ));
+                    let (code, said) = bench.run(&change.script());
+                    assert_eq!(code, Some(1), "{with}: {said}");
+                    assert!(said.contains("/transaction.json"), "{with}: {said}");
+                    let kept = bench.tree();
+                    for (path, text) in &before {
+                        assert_eq!(kept.get(path), Some(text), "{with}: {path}");
+                    }
+                    assert_eq!(bench.read(&journal), "saved separately");
+                    assert!(bench.there(&bench.store("change/old.json")), "{with}");
+                    bench.tools("");
+                    let aside = bench.root.path().join("aside");
+                    std::fs::rename(aside, bench.home.join(&journal)).unwrap();
+                    let (code, said) = bench.recover(change);
+                    assert_eq!(code, Some(0), "{with}: {said}");
+                    assert_eq!(bench.tree(), before, "{with}");
                 });
             }
         });
@@ -3726,6 +3977,42 @@ echo placed > "$BENCH/placed"
     #[test]
     fn m3_active_octoscode_interrupted_control() {
         check_during_download(Component::Octoscode, "new/octoscode", true);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn m3_active_octos_record() {
+        check_during_download(Component::Octos, "record.json", false);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn m3_active_octoscode_record() {
+        check_during_download(Component::Octoscode, "record.json", false);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn m3_active_octos_step() {
+        check_during_download(Component::Octos, "step", false);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn m3_active_octoscode_step() {
+        check_during_download(Component::Octoscode, "step", false);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn m3_active_octos_record_interrupted_control() {
+        check_during_download(Component::Octos, "record.json", true);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn m3_active_octoscode_step_interrupted_control() {
+        check_during_download(Component::Octoscode, "step", true);
     }
 
     // After an update is cut off before the workspace exists, an
