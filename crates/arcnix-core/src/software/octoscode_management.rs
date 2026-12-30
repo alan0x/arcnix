@@ -2704,6 +2704,54 @@ fi"#,
         });
     }
 
+    /// Even with the very contents of a file of the change, in a place where it only is at another
+    /// step; and an empty folder that only an update has, in a removal.
+    #[cfg(unix)]
+    #[test]
+    fn a_step_has_only_what_was_made_by_then() {
+        let octos = Component::Octos;
+        for (component, step, place, from) in [
+            (octos, "prepared", "out/clock", "old/clock"),
+            (octos, "prepared", "out.json", "old.json"),
+            (octos, "prepared", "gone/clock", "new/clock"),
+            (octos, "backed-up", "out.json", "old.json"),
+            (octos, "backed-up", "gone.json", "record.json"),
+            (octos, "committed", "gone/clock", "new/clock"),
+            (octos, "committed", "gone.json", "record.json"),
+            (octos, "committed", "copy", "old/clock"),
+            (Component::Octoscode, "prepared", "new", ""),
+            (Component::Octoscode, "in-place", "new", ""),
+            (Component::Octoscode, "committed", "gone", ""),
+        ] {
+            let bench = Bench::new(component);
+            let change = match component {
+                Component::Octoscode => bench.removal(),
+                Component::Octos => Change::Update(bench.update),
+            };
+            if step == "prepared" {
+                bench.tools(
+                    "case \"$*\" in *'/change/old.json') kill -9 \"$(cat \"$BENCH/pid\")\";; esac",
+                );
+                assert_eq!(bench.run(&change.script()).0, None);
+                bench.tools("");
+            } else {
+                review_pause(&bench, change, step);
+            }
+            let path = |place: &str| bench.store(&format!("change/{place}"));
+            assert!(!bench.there(&path(place)), "{step} {place}");
+            if from.is_empty() {
+                std::fs::create_dir(bench.home.join(path(place))).unwrap();
+            } else {
+                bench.put(&path(place), &bench.read(&path(from)));
+            }
+            let kept = bench.tree();
+            let (code, said) = bench.recover(change);
+            assert_eq!(code, Some(1), "{step} {place}: {said}");
+            assert!(said.contains(&path(place)), "{step} {place}: {said}");
+            assert_eq!(bench.tree(), kept, "{step} {place}");
+        }
+    }
+
     /// What was being written when a change was cut off is its own, by how it begins: a copy, the
     /// journal's next text, the new record. A download has no beginning to compare it with, and
     /// counts only until it is unpacked.
@@ -3113,7 +3161,8 @@ fi"#,
                     let file = bench.home.join(bench.program(program));
                     let was = inode(&file);
                     bench.tools(&format!(
-                        "case \"$*\" in *'{when}') if [ -f \"$HOME/{seen}\" ] && [ ! -d \"$BENCH/proc/77\" ]; then /bin/mkdir \"$BENCH/proc/77\"; /bin/ln \"$HOME/{seen}\" \"$BENCH/proc/77/exe\"; fi;; esac"
+                        "case \"$*\" in *\"$HOME/{}/\"*/change/out/*) echo moved >> \"$BENCH/moved\";; esac; case \"$*\" in *'{when}') if [ -f \"$HOME/{seen}\" ] && [ ! -d \"$BENCH/proc/77\" ]; then /bin/mkdir \"$BENCH/proc/77\"; /bin/ln \"$HOME/{seen}\" \"$BENCH/proc/77/exe\"; fi;; esac",
+                        component.folder()
                     ));
                     let (code, said) = bench.run(&change.script());
                     let why = format!("{when} {program}: {said}");
@@ -3125,6 +3174,13 @@ fi"#,
                     assert!(said.contains("is there as before"), "{why}");
                     assert_eq!(bench.tree(), before, "{why}");
                     assert_eq!(inode(&file), was, "the very file: {why}");
+                    // It stops at once: before anything is moved, or before the next file is.
+                    let moved = std::fs::read_to_string(bench.root.path().join("moved"));
+                    let files = bench.update.from.release.files;
+                    let last = when.rsplit('/').next().unwrap();
+                    let at = files.iter().position(|(name, _)| *name == last);
+                    let at = at.filter(|_| when.contains("/out/")).map_or(0, |at| at + 1);
+                    assert_eq!(moved.unwrap_or_default().lines().count(), at, "{why}");
 
                     bench.tools("");
                     std::fs::remove_dir_all(process.parent().unwrap()).unwrap();
