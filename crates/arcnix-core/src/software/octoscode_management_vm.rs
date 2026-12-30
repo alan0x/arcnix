@@ -277,6 +277,32 @@ fn update(component: Component, account: &str, server: &Server) -> Result<()> {
     );
     whole(server, from)?;
 
+    // While it unpacks: what is half there is its own, and another file of that name is not.
+    server.exec("mkdir -p \"$HOME/stub\"; printf '#!/bin/sh\\n/usr/bin/tar \"$@\" & sleep 0.2; kill -9 $! $PPID\\n' > \"$HOME/stub/tar\"; chmod 700 \"$HOME/stub/tar\"")?;
+    server.start(&script, "PATH=\"$HOME/stub:$PATH\"")?;
+    let said = server.until("ENDED\n")?;
+    assert!(said.contains("status 137\n"), "{said}");
+    server.exec("rm \"$HOME/stub/tar\"")?;
+    let interrupted = known(&server.find()?).context("no journal")?;
+    assert_eq!(interrupted.step, Step::Prepared);
+    let half = format!("$HOME/{}/change/new/{}", records::FOLDER, component.name());
+    server.exec(&format!(
+        "mv \"{half}\" \"$HOME/stub/half\" && echo mine > \"{half}\""
+    ))?;
+    let said = server.run(&interrupted.script())?;
+    assert!(
+        said.contains("/change/new/") && said.contains("status 1\n"),
+        "{said}"
+    );
+    assert_eq!(server.exec(&format!("cat \"{half}\""))?, "mine\n");
+    server.exec(&format!("mv -f \"$HOME/stub/half\" \"{half}\""))?;
+    let said = server.run(&interrupted.script())?;
+    assert!(
+        said.contains("had changed nothing") && said.contains("status 0\n"),
+        "{said}"
+    );
+    whole(server, from)?;
+
     // And right after it moved the first file away.
     let stub = "mkdir -p \"$HOME/stub\"; printf '#!/bin/sh\\n/usr/bin/mv \"$@\"\\ncase \"$*\" in */change/out/*) kill -9 $PPID;; esac\\n' > \"$HOME/stub/mv\"; chmod 700 \"$HOME/stub/mv\"; PATH=\"$HOME/stub:$PATH\"";
     server.start(&script, stub)?;

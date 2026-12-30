@@ -34,7 +34,15 @@ Checked with automated tests on macOS ARM64, and against the disposable Ubuntu 2
 - **Taking a check out** of the script again: eight checks. Four were missed at first, as another check still led to the right end. The tests now ask for more, and each of the eight makes one fail.
 - **Results:** 1032 tests of `arcnix-core` pass; the desktop's 408, 410, 415 and 417, Clippy, the formatting, the release configuration, the four builds and the 9 tests on the server pass as before.
 
-**What stays open:** a download, and a file that is being unpacked, can't be compared before they are whole. At the step `prepared` of an update, someone else's file with exactly such a name is taken for one that was cut off, and is cleared. A program that starts in the instant between a look and a move is found by the next look, and what had been moved is put back. Someone who writes into a file in the instant between its last comparison and its clearing is not noticed. A person, or a program of the same account, can always change the records and the journal by hand; that is noticed as a difference, and is no protection against that account.
+**After the recheck of M3.** It found that a recovery at `prepared` cleared a file only because it had the name of a download or of an unpacked file, even if the update had made none yet. Four of its six tests failed before the fix. All twenty of the review's tests pass now, unchanged in what they ask (`m3_review_*`, `m3_signoff_*`, `m3_recheck_*`). Beside them:
+
+- **Another file in the place of an unfinished one,** for a download and an unpacked file of both programs: with other contents, with the same ones, and empty. It stays, twice, and the recovery goes through with the update's own file back in its place.
+- **The list of what was made:** of another change, with other numbers, cut short, empty and gone. Nothing is cleared then. If it was cut off while it was written, it goes with the files if those are still empty.
+- **Interrupted downloads and unpacking** recover as before, and the update and its recovery were again cut off after every file operation, the new ones too.
+- **On the real server:** `tar` was killed while it unpacked, for both programs. A file put in the place of the half one was kept, and with that one back the update was undone. The download that is killed there recovers as well.
+- **Results:** 1041 tests of `arcnix-core` pass; the desktop's 408, 410, 415 and 417, Clippy, the formatting, the release configuration, the four builds and the 9 tests on the server pass as before.
+
+**What stays open:** what someone writes into the update's own unfinished file, instead of putting another in its place, can't be told from the download. A program that starts in the instant between a look and a move is found by the next look, and what had been moved is put back. Someone who writes into a file in the instant between its last comparison and its clearing is not noticed. A person, or a program of the same account, can always change the records and the journal by hand; that is noticed as a difference, and is no protection against that account.
 
 **No account has an update today:** the versions Arcnix installs are the newest it has, and the publisher's newest stable ones on this date. Not checked: a power loss, an NFS home folder, an x86-64 server, and the native window.
 
