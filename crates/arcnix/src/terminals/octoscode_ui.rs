@@ -308,7 +308,8 @@ pub(crate) fn refusal(s: &State) -> Option<&'static str> {
         Err(Refusal::Glibc) => Some(NO_GLIBC),
         // Said by `problem`, or here when Octoscode itself is missing too.
         Err(Refusal::OldOctos) => Some(OLD_BACKEND),
-        Err(Refusal::Unfinished) => Some(UNFINISHED),
+        // What to do about it is not offered yet.
+        Err(Refusal::Unfinished | Refusal::Interrupted) => Some(UNFINISHED),
         Err(Refusal::Records) => Some(RECORDS),
         Err(Refusal::Nothing) | Ok(_) => None,
     }
@@ -926,6 +927,7 @@ mod tests {
             account: "arcnix".into(),
             home: "/home/arcnix".into(),
             unfinished: false,
+            leftover: None,
             blocked: false,
             system: "Linux".into(),
             machine: "x86_64".into(),

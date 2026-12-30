@@ -365,7 +365,8 @@ fn octoscode_starts_with_an_empty_composer() -> anyhow::Result<()> {
             .all(|name| !before.contains(name))
     );
     let installation = octoscode::find(&remote)?.installation();
-    let line = octoscode_install::stage(&remote, &installation.ok().context("not offered")?)?;
+    let line =
+        octoscode_install::stage(&remote, &installation.ok().context("not offered")?.script)?;
 
     let (events, rx) = async_channel::unbounded();
     let worker = start(events, Arc::new(AtomicU64::new(1)));

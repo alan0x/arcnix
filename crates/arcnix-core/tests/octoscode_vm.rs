@@ -113,7 +113,7 @@ fn it_is_installed_by_the_reviewed_script() -> Result<()> {
         .context("installed already, or not offered here")?;
     ensure!(installation.octoscode && installation.octos);
 
-    let line = stage(&remote, &installation)?;
+    let line = stage(&remote, &installation.script)?;
     let saved = line.split("octoscode-install '").nth(1);
     let saved = saved.and_then(|rest| rest.split('\'').next());
     let saved = saved.context("the script's path")?;
@@ -140,7 +140,7 @@ fn it_is_installed_by_the_reviewed_script() -> Result<()> {
         "cd \"$HOME\" && mkdir -p {store} && echo mine > {store}/octos.json"
     ))?;
     let foreign = octoscode::find(&remote)?.installation();
-    let blocked = run(&stage(&remote, &installation)?)?;
+    let blocked = run(&stage(&remote, &installation.script)?)?;
     let made: Vec<&str> = [store, ".arcnix/user-apps", ".arcnix"]
         .into_iter()
         .filter(|folder| !before.lines().any(|line| line == *folder))
@@ -153,13 +153,13 @@ fn it_is_installed_by_the_reviewed_script() -> Result<()> {
         .stdout;
     // Octos is taken back when Octoscode has nowhere to go.
     remote.exec("echo mine > \"$HOME/.local\"")?;
-    let undone = run(&stage(&remote, &installation)?)?;
+    let undone = run(&stage(&remote, &installation.script)?)?;
     let kept = remote
         .exec("cat \"$HOME/.local\" && rm \"$HOME/.local\"")?
         .stdout;
     let after_undone = remote.exec(left)?.stdout;
     // A script that was changed after it was read is not run.
-    let changed = stage(&remote, &installation)?;
+    let changed = stage(&remote, &installation.script)?;
     let file = changed.split("octoscode-install '").nth(1);
     let file = file.and_then(|rest| rest.split('\'').next());
     let file = file.context("the script's path")?;
@@ -172,7 +172,7 @@ fn it_is_installed_by_the_reviewed_script() -> Result<()> {
     remote.exec("echo >> \"$HOME/.octos/bin/model_catalog.json\"")?;
     let altered = octoscode::check(&remote, &octoscode::find(&remote)?)?;
     // A second run of the same script refuses, and changes nothing.
-    let again = run(&stage(&remote, &installation)?)?;
+    let again = run(&stage(&remote, &installation.script)?)?;
     let running = remote.exec("pgrep -u \"$(id -u)\" -x octos || :")?.stdout;
     // Only what the installation made. The records go by name, and of the folders for them those
     // that were not there before, if nothing else is in them.

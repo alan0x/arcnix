@@ -346,7 +346,7 @@ pub fn handle(
             }
         }
         Action::OctoscodeInstaller(installation) => Reply::OctoscodeInstaller(
-            arcnix_core::software::octoscode_install::stage(session, &installation)?,
+            arcnix_core::software::octoscode_install::stage(session, &installation.script)?,
         ),
         Action::OctoscodeVersions(found) => Reply::Octoscode(Box::new(
             arcnix_core::software::octoscode::check(session, &found)?,

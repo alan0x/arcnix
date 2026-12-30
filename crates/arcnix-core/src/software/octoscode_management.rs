@@ -1,4 +1,5 @@
-//! Changing what Arcnix installed for an account: which of it has an update.
+//! Changing what Arcnix installed for an account: which of it has an update, and the scripts that
+//! make a change and finish one that was cut off.
 //!
 //! Octoscode and Octos are looked at one by one: one can be Arcnix's while the other is not. Only
 //! what Arcnix's record is for, and whose files matched it when they were compared, is ever offered
@@ -7,13 +8,36 @@
 //! The version to update to is the one this Arcnix installs, which was reviewed with it. Nothing is
 //! asked of the publisher, so nothing here says that a version is the newest there is. A version is
 //! never replaced with the same one or an older one.
+//!
+//! A change is a script the person reads first and starts in a terminal, like the installation
+//! (see [`super::octoscode_install`]). One change is about one program:
+//!
+//! - It holds the lock of the installations, and the kernel's lock on [`records::FOLDER`]. The
+//!   second one ends with the last process of the script, however that ends, so it tells a change
+//!   that is running from one that was cut off. Nothing is ever told from the time that passed.
+//! - The record, every file and the running programs are looked at before anything is downloaded,
+//!   and again right before anything is changed. If one is not as expected, nothing is changed.
+//! - Each file gets a second name in `change/old` first. It is then moved away, looked at, and the
+//!   new one linked in its place. Nothing is written over, whatever appears there meanwhile.
+//! - `transaction.json` says how far it came ([`Step`]), before it goes on. The new record comes
+//!   last. Until the last step is written, a change that ends in any way is undone; after it, it is
+//!   done, and only its own files are cleared.
+//! - Undoing puts back only what is missing, and takes away only what this change put there. If
+//!   that does not bring back all of it, because someone else changed something, everything stays
+//!   and the person is told what differs. It can be repeated, and be cut off itself.
+//! - What the server's files say never becomes part of a script: the journal of a change counts
+//!   only if it is, word for word, one that this version of Arcnix writes.
 use std::cmp::Ordering;
 
 use semver::Version;
+use serde::Deserialize;
 
 use super::octoscode::{Backend, Found};
-use super::octoscode_install::{Requirements, package};
-use super::octoscode_records::{Component, Owner, Release};
+use super::octoscode_install::{CHECK_FOLDER, FETCH, RECORD_SUM, Requirements, package, unpack};
+use super::octoscode_records::{self as records, Component, Owner, Release};
+
+/// The only layout of a journal so far.
+const SCHEMA: u32 = 1;
 
 /// A newer version for a program that Arcnix installed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +71,80 @@ pub enum Hold {
     Unfinished,
 }
 
+/// How far a change came, as its journal says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Step {
+    /// Nothing that was installed is touched yet.
+    Prepared,
+    /// Everything it will move has its second name. Some of it may be moved.
+    BackedUp,
+    /// The new files are there, and the record is not.
+    InPlace,
+    /// It is done. Its own files may still be there.
+    Committed,
+}
+
+/// A change that is running, or was cut off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Interrupted {
+    pub update: Update,
+    pub step: Step,
+}
+
+/// What there is of a change that did not end yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leftover {
+    Known(Interrupted),
+    /// This version of Arcnix did not write it, or not for this account.
+    Unknown,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Journal {
+    schema: u32,
+    operation: String,
+    component: String,
+    from: String,
+    to: String,
+    target: String,
+    install_id: String,
+    uid: u32,
+    step: Step,
+}
+
+impl Leftover {
+    pub(super) fn read(journal: &str, uid: Option<u32>) -> Self {
+        Self::known(journal, uid).map_or(Self::Unknown, Self::Known)
+    }
+
+    fn known(journal: &str, uid: Option<u32>) -> Option<Interrupted> {
+        let journal: Journal = serde_json::from_str(journal).ok()?;
+        if journal.schema != SCHEMA
+            || journal.operation != "update"
+            || journal.install_id.is_empty()
+            || Some(journal.uid) != uid
+        {
+            return None;
+        }
+        let release = |version: &str| {
+            records::releases().find(|release| {
+                release.component.name() == journal.component
+                    && release.version == version
+                    && records::target(release.machine) == journal.target
+            })
+        };
+        Some(Interrupted {
+            update: Update {
+                from: release(&journal.from)?,
+                to: release(&journal.to)?,
+            },
+            step: journal.step,
+        })
+    }
+}
+
 impl Release {
     fn version(&self) -> Option<Version> {
         Version::parse(self.version).ok()
@@ -77,7 +175,7 @@ impl Found {
         match &program.version {
             None => Err(Hold::Unverified),
             Some(version) if Some(version) != release.version().as_ref() => Err(Hold::Mismatch),
-            Some(_) if self.unfinished => Err(Hold::Unfinished),
+            Some(_) if self.unfinished || self.leftover.is_some() => Err(Hold::Unfinished),
             Some(_) => Ok(release),
         }
     }
@@ -110,9 +208,349 @@ impl Found {
     }
 }
 
+/// What both scripts have, after their first lines. `{…}` is filled in by [`Update::fill`].
+const COMMON: &str = r#"set -eu
+umask 077
+store="$HOME/{store}"
+app="$HOME/{folder}"
+record="$store/{name}.json"
+journal="$store/transaction.json"
+change="$store/change"
+old='{old}'
+new='{new}'
+# How far this came, as the journal says it. Nothing was begun while it is empty.
+at='' draft='' locked=''
+fail() { echo "{failed}: $*" >&2; exit 1; }
+nothing() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
+
+# The files of the version that is replaced, and of the new one.
+old_files() {
+    cat <<'END'
+{old_files}END
+}
+new_files() {
+    cat <<'END'
+{new_files}END
+}
+{check_folder}{record_sum}# Whether $1 is this account's record of the version that is replaced.
+is_record() { [ "$(record_sum "$1")" = {record} ]; }
+# Whether the file $2 in the folder $1 is the one that is replaced.
+is_old() {
+    if [ -L "$1/$2" ] || [ ! -f "$1/$2" ]; then return 1; fi
+    sum=$(sha256sum <"$1/$2") || return 1
+    old_files | grep -qxF "${sum%% *}  $2"
+}
+# Whether nothing runs these programs. A program goes on with the files it was started from, so one
+# that runs now would be of another version than the rest.
+check_idle() {
+    [ -e /proc/self/exe ] || fail "this system does not say which programs are running"
+    for process in /proc/[0-9]*; do
+        for name in {all}; do
+            if [ "$process/exe" -ef "$app/$name" ]; then
+                fail "$app/$name is running (process ${process##*/}). End it first, then run this again"
+            fi
+        done
+    done
+    # Of other accounts' processes only the command is told.
+    for process in $(echo "$app/{name}" | grep -lzsFxf - /proc/[0-9]*/cmdline || :); do
+        process=${process%/cmdline}
+        if [ -d "$process" ] && [ ! -O "$process" ]; then
+            fail "another account runs $app/{name} (process ${process##*/}). It has to end first"
+        fi
+    done
+}
+# Takes the kernel's lock on the folder of the records. It ends with this script and all it started.
+take_lock() {
+{folders}    [ -d "$store" ] || fail "$store is gone"
+    command -v flock >/dev/null || fail "flock is needed"
+    exec 9<"$store"
+    flock -n 9 || case $? in
+        1) fail "another change is still running" ;;
+        *) fail "$store cannot be locked on this file system" ;;
+    esac
+}
+# Has the system write files down, for a power loss. It is slower where files can't be named.
+settle() { sync "$@" 2>/dev/null || sync || :; }
+
+# Runs however the script ends, and keeps its exit status.
+finish() {
+    status=$?
+    set +e
+    trap '' HUP INT PIPE TERM
+    if [ -n "$draft" ]; then
+        if [ "$draft" -ef "$journal" ]; then at=prepared; fi
+        rm -f "$draft"
+    fi
+    case $at in
+        '') if [ -n "$locked" ]; then rmdir "${store:?}/lock"; fi ;;
+        prepared) clean || status=1 ;;
+        committed)
+            echo "{finished}"
+            clean || status=1
+            ;;
+        *)
+            if undo; then
+                clean || status=1
+                echo "{undone}"
+            else
+                tell_differences
+                status=1
+            fi
+            ;;
+    esac
+    exit "$status"
+}
+# Puts back what is missing, takes away what this change put there, and says whether everything is
+# as it was then. It can be repeated.
+undo() {
+    for name in $new; do
+        if [ "$app/$name" -ef "$change/new/$name" ]; then rm -f "${app:?}/${name:?}"; fi
+    done
+    for name in $old; do
+        if nothing "$app/$name" && [ -f "$change/old/$name" ]; then
+            ln -T "$change/old/$name" "$app/$name"
+        fi
+    done
+    if [ "$record" -ef "$change/record.json" ]; then rm -f "$record"; fi
+    if nothing "$record" && [ -f "$change/old.json" ]; then ln -T "$change/old.json" "$record"; fi
+    settle "$app" "$store"
+    is_record "$record" || return 1
+    for name in $old; do
+        is_old "$app" "$name" || return 1
+        # What was moved away and is not a file of this change is somebody's.
+        nothing "$change/out/$name" || [ "$change/out/$name" -ef "$change/old/$name" ] || return 1
+    done
+}
+tell_differences() {
+    echo "Not everything could be put back. This is not as it was:"
+    is_record "$record" || echo "  $record"
+    for name in $old; do
+        is_old "$app" "$name" || echo "  $app/$name"
+        nothing "$change/out/$name" || [ "$change/out/$name" -ef "$change/old/$name" ] ||
+            echo "  $change/out/$name"
+    done
+    echo "What was there before is kept in $change/old. Move the files above elsewhere if they are yours, then choose Look again in Arcnix and review the recovery."
+    echo "To keep everything as it is now instead, remove $change, $journal and $store/lock."
+}
+# Clears what this change made for itself. The journal goes after what it is needed for.
+clean() {
+    if rm -rf "${change:?}/out" && rm -rf "${change:?}" && rm -f "$journal"; then
+        if [ -d "$store/lock" ]; then rmdir "$store/lock"; fi
+    else
+        echo "What this change left in $store could not be cleared. Choose Look again in Arcnix"
+        return 1
+    fi
+}
+trap finish EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 141' PIPE
+trap 'exit 143' TERM
+take_lock
+"#;
+
+/// The rest of the update, after what is in [`COMMON`].
+const UPDATE: &str = r#"nothing "$journal" || fail "an earlier change was not finished. Choose Look again in Arcnix"
+nothing "$change" || fail "$change is there already, and is not of this change"
+mkdir "$store/lock" || fail "an installation may be running. If none is, remove $store/lock and run this again"
+locked=yes
+
+{fetch}# Whether everything is what you read about, and at rest. Asked before downloading, and again after.
+check() {
+{folders}    is_record "$record" || fail "$record is not the record of {from}"
+    for name in $old; do
+        is_old "$app" "$name" || fail "$app/$name is not the file that Arcnix installed. It is unchanged"
+    done
+    for name in {added}; do
+        nothing "$app/$name" || fail "$app/$name is already there. It is unchanged"
+    done
+    check_idle
+}
+check
+command -v curl >/dev/null || command -v wget >/dev/null || fail "curl or wget is needed"
+for tool in {tools}; do command -v "$tool" >/dev/null || fail "$tool is needed"; done
+free=$(df -Pk "$HOME" | awk 'NR == 2 { print $4 }')
+[ "$free" -ge {space} ] || fail "{megabytes} MB of free space is needed"
+
+# The journal of this change: how far it came, for finishing it if it is cut off. Nothing in it is
+# secret.
+entry() {
+    cat <<END
+{entry}END
+}
+note() {
+    entry "$1" >"$change/step" && settle "$change/step" && mv -f "$change/step" "$journal" || return 1
+    at=$1
+    settle "$store"
+}
+draft=$(mktemp "$store/.transaction.XXXXXX")
+install_id=${draft##*.}
+entry prepared >"$draft"
+settle "$draft"
+ln -T "$draft" "$journal" || fail "$journal cannot be written"
+at=prepared
+rm -f "$draft"
+draft=''
+mkdir "$change" "$change/new" "$change/old" "$change/out"
+{unpack}
+cat >"$change/record.json" <<END
+{new_record}END
+
+# From here on it takes a moment, and is not interrupted.
+trap '' HUP INT PIPE TERM
+check
+for name in $old; do
+    ln -T "$app/$name" "$change/old/$name" || fail "$app/$name cannot be backed up. ~/{folder} has to be on the file system of the home folder"
+    is_old "$change/old" "$name" || fail "$app/$name was changed meanwhile"
+done
+ln -T "$record" "$change/old.json" || fail "$record cannot be backed up"
+is_record "$change/old.json" || fail "$record was changed meanwhile"
+settle "$change/old" "$change"
+note backed-up || fail "$journal cannot be written"
+
+# Moves $1 to $2, if it is still the file $3.
+take_out() {
+    [ "$1" -ef "$3" ] || fail "$1 was changed meanwhile"
+    mv -T "$1" "$2" || fail "$1 cannot be moved"
+    if [ ! "$2" -ef "$3" ]; then
+        if ln -T "$2" "$1"; then rm -f "$2"; fi
+        fail "$1 was changed meanwhile"
+    fi
+}
+for name in $old; do take_out "$app/$name" "$change/out/$name" "$change/old/$name"; done
+for name in $new; do
+    ln -T "$change/new/$name" "$app/$name" || fail "$app/$name cannot be put in place"
+done
+new_files | (cd "$app" && sha256sum -c - >/dev/null) || fail "the new files were changed meanwhile"
+settle "$change"/new/* "$app"
+note in-place || fail "$journal cannot be written"
+take_out "$record" "$change/out.json" "$change/old.json"
+ln -T "$change/record.json" "$record" || fail "$record cannot be written"
+settle "$record" "$store"
+note committed || fail "$journal cannot be written"
+"#;
+
+/// The rest of the recovery: it goes by the journal alone, and [`COMMON`] does the work.
+const RECOVERY: &str = r#"
+[ "$(record_sum "$journal")" = {journal} ] || fail "$journal is not what you read about. Choose Look again in Arcnix"
+step=$(sed -n 's/^  "step": "\([a-z-]*\)"$/\1/p' "$journal")
+case $step in
+    prepared | committed) ;;
+    backed-up | in-place) check_idle ;;
+    *) fail "$journal is not what you read about. Choose Look again in Arcnix" ;;
+esac
+trap '' HUP INT PIPE TERM
+# The journal's first text, if it was cut off right there.
+draft="$store/.transaction.$(sed -n 's/^  "install_id": "\([A-Za-z0-9]*\)",$/\1/p' "$journal")"
+at=$step
+if [ "$at" = prepared ]; then echo "{untouched}"; fi
+"#;
+
+impl Release {
+    fn names(&self) -> Vec<&'static str> {
+        self.files.iter().map(|(name, _)| *name).collect()
+    }
+}
+
+impl Update {
+    /// What the journal says, for the shell to fill in. `$1` is the step.
+    fn entry(&self) -> String {
+        format!(
+            "{{\n  \"schema\": {SCHEMA},\n  \"operation\": \"update\",\n  \"component\": \"{}\",\n  \"from\": \"{}\",\n  \"to\": \"{}\",\n  \"target\": \"{}\",\n  \"install_id\": \"$install_id\",\n  \"uid\": $(id -u),\n  \"step\": \"$1\"\n}}\n",
+            self.from.component.name(),
+            self.from.version,
+            self.to.version,
+            records::target(self.from.machine),
+        )
+    }
+
+    /// Fills in what the scripts have in braces. All of it is this version's own.
+    fn fill(&self, script: &str) -> String {
+        let (old, new) = (self.from.names(), self.to.names());
+        let added: Vec<&str> = new
+            .iter()
+            .filter(|name| !old.contains(name))
+            .copied()
+            .collect();
+        let needs = self.from.component.requirements();
+        let folders: String = records::folders()
+            .iter()
+            .map(|folder| format!("    check_folder {folder}\n"))
+            .collect();
+        let (from, to) = (self.from.title(), self.to.title());
+        // Longer texts first: they hold some of the names below.
+        [
+            ("{fetch}", FETCH),
+            ("{check_folder}", CHECK_FOLDER),
+            ("{record_sum}", RECORD_SUM),
+            ("{unpack}", &unpack(self.to, "$change/new")),
+            ("{folders}", &folders),
+            ("{store}", records::FOLDER),
+            ("{folder}", self.from.component.folder()),
+            ("{name}", self.from.component.name()),
+            ("{old_files}", &self.from.digests()),
+            ("{new_files}", &self.to.digests()),
+            ("{record}", &self.from.record_digest()),
+            ("{new_record}", &self.to.record()),
+            ("{entry}", &self.entry()),
+            ("{journal}", &records::digest(&self.entry())),
+            ("{old}", &old.join(" ")),
+            ("{new}", &new.join(" ")),
+            ("{all}", &[old.clone(), added.clone()].concat().join(" ")),
+            ("{added}", &added.join(" ")),
+            ("{tools}", &needs.tools.join(" ")),
+            ("{space}", &needs.space.to_string()),
+            ("{megabytes}", &needs.space().to_string()),
+            ("{from}", &from),
+            ("{to}", &to),
+        ]
+        .into_iter()
+        .fold(script.to_owned(), |script, (name, text)| {
+            script.replace(name, text)
+        })
+    }
+
+    /// The script that makes the change.
+    pub fn script(&self) -> String {
+        let head = "#!/bin/sh\n# Updates {from} of this account, which Arcnix installed, to {to}. No sudo, no service. Settings,\n# keys, conversations and projects are not touched, nor is any other program. Until it is done, what\n# was there is kept, and put back if anything goes wrong.\n";
+        let common = COMMON
+            .replace("{failed}", "Not updated")
+            .replace("{undone}", "{from} is there as before.")
+            .replace(
+                "{finished}",
+                "Updated {from} to {to}. Go back to Arcnix and choose Look again.",
+            );
+        self.fill(&[head, &common, UPDATE].concat())
+    }
+}
+
+impl Interrupted {
+    /// The script that finishes what a change that was cut off had begun: it undoes the change, or
+    /// clears what is left of one that was done. The step is read again when it runs.
+    pub fn script(&self) -> String {
+        let head = "#!/bin/sh\n# Finishes an update of {from} to {to} that was cut off. If the update was done, this clears what it\n# left. If not, this puts {from} back. It only touches files of that update.\n";
+        let common = COMMON
+            .replace("{failed}", "Nothing was changed")
+            .replace(
+                "{undone}",
+                "{from} is there as before the update. Go back to Arcnix and choose Look again.",
+            )
+            .replace(
+                "{finished}",
+                "The update to {to} was done. Go back to Arcnix and choose Look again.",
+            );
+        let rest = RECOVERY.replace(
+            "{untouched}",
+            "The update had changed nothing. Go back to Arcnix and choose Look again.",
+        );
+        self.update.fill(&[head, &common, &rest].concat())
+    }
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::automation::script_bundles::hash;
     use crate::software::octoscode::Program;
     use crate::software::octoscode_records::RELEASES;
 
@@ -148,6 +586,7 @@ pub(super) mod tests {
             octoscode: program(Component::Octoscode, octoscode),
             octos: program(Component::Octos, octos),
             unfinished: false,
+            leftover: None,
             blocked: false,
         }
     }
@@ -222,6 +661,10 @@ pub(super) mod tests {
             with(&|found| found.unfinished = true),
             both(Hold::Unfinished)
         );
+        assert_eq!(
+            with(&|found| found.leftover = Some(Leftover::Unknown)),
+            both(Hold::Unfinished)
+        );
         // The home folder is another computer's.
         assert_eq!(
             with(&|found| found.machine = "aarch64".into()),
@@ -261,5 +704,765 @@ pub(super) mod tests {
         assert_eq!(other.update(Component::Octoscode), Err(Hold::External));
         other.octoscode.as_mut().unwrap().version = None;
         assert_eq!(compared(&other), None);
+    }
+
+    /// The packages of two made-up versions, and what the scripts call.
+    #[cfg(unix)]
+    struct Bench {
+        root: tempfile::TempDir,
+        home: std::path::PathBuf,
+        update: Update,
+    }
+
+    /// Everything in a home folder: each path, with what is in the file.
+    #[cfg(unix)]
+    type Tree = std::collections::BTreeMap<String, String>;
+
+    #[cfg(unix)]
+    fn write_tool(path: &std::path::Path, text: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let text = format!("#!/bin/sh\nPATH=/usr/bin:/bin:/sbin\n{text}\n");
+        std::fs::write(path, text).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Stand-ins for the tools, the same for all benches: a new program is slow to start on macOS.
+    /// Those that change something then run the bench's own `also`. macOS lacks some of them, and
+    /// some of their options.
+    #[cfg(unix)]
+    fn tools() -> &'static std::path::Path {
+        static TOOLS: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+        let folder = TOOLS.get_or_init(|| {
+            let folder = tempfile::tempdir().unwrap();
+            let tool = |name: &str, text: &str| write_tool(&folder.path().join(name), text);
+            let mac = cfg!(target_os = "macos");
+            let link = if mac {
+                "[ ! -d \"$3\" ] && /bin/ln \"$2\" \"$3\""
+            } else {
+                "ln \"$@\""
+            };
+            let rename = if mac {
+                "if [ \"$1\" = -T ]; then [ ! -d \"$3\" ] || exit 1; shift; fi; /bin/mv \"$@\""
+            } else {
+                "mv \"$@\""
+            };
+            let download = "from=; to=; while [ $# -gt 0 ]; do case $1 in -o) to=$2; shift;; https:*) from=$1;; esac; shift; done\ncp \"$BENCH/archives/${from##*/}\" \"$to\"";
+            for (name, real) in [
+                ("ln", link),
+                ("mv", rename),
+                ("rm", "rm \"$@\""),
+                ("rmdir", "rmdir \"$@\""),
+                ("mkdir", "mkdir \"$@\""),
+                ("mktemp", "mktemp \"$@\""),
+                ("tar", "tar \"$@\""),
+                ("sync", ":"),
+                ("curl", download),
+            ] {
+                tool(name, &format!("{real}; status=$?\n. \"$BENCH/also\"\nexit $status"));
+            }
+            if mac {
+                tool("xz", "exit 0");
+                tool(
+                    "flock",
+                    "perl -e 'exit(syscall(131, $ARGV[1] + 0, 6) ? 1 : 0)' -- \"$@\"",
+                );
+                tool("sha256sum", "exec shasum -a 256 \"$@\"");
+            }
+            tool("df", "echo Filesystem; echo 'disk 9 9 900000 1% /'");
+            folder
+        });
+        folder.path()
+    }
+
+    #[cfg(unix)]
+    impl Bench {
+        /// An account with the first version, as Arcnix installed it.
+        fn new(component: Component) -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let home = root.path().join("home of a");
+            for folder in ["home of a", "tools", "proc/self", "archives"] {
+                std::fs::create_dir_all(root.path().join(folder)).unwrap();
+            }
+            std::fs::write(root.path().join("proc/self/exe"), "").unwrap();
+            let files = |version: &str| -> Vec<(&'static str, String)> {
+                let name = component.name();
+                let mut files = vec![(
+                    name,
+                    format!("#!/bin/sh\necho \"{name} {version} (x)\"\nexit 0\n"),
+                )];
+                if component == Component::Octos {
+                    files.push(("clock", format!("clock {version}")));
+                    files.push(("model_catalog.json", "the same in both".into()));
+                    let own = if version == "9.0.0" { "gone" } else { "added" };
+                    files.push((own, "of one version only".into()));
+                }
+                files
+            };
+            std::fs::write(root.path().join("also"), "").unwrap();
+            let bench = |update| Self { root, home, update };
+            let release = |version, archive: String, files: &[(&'static str, String)]| {
+                let digests: Vec<(&'static str, &'static str)> = files
+                    .iter()
+                    .map(|(name, text)| (*name, &*hash(text.as_bytes()).leak()))
+                    .collect();
+                &*Box::leak(Box::new(Release {
+                    component,
+                    version,
+                    machine: "x86_64",
+                    archive: archive.leak(),
+                    files: digests.leak(),
+                }))
+            };
+            let (old, new) = (files("9.0.0"), files("9.1.0"));
+            let from = release("9.0.0", String::new(), &old);
+            let mut bench = bench(Update { from, to: from });
+            let archive = bench.pack(component, &new);
+            bench.update.to = release("9.1.0", archive, &new);
+            for (name, text) in &old {
+                bench.put(&format!("{}/{name}", component.folder()), text);
+            }
+            let (_, uid) = bench.shell("id -u");
+            let record = from.record().replace("$install_id", "aB3xyz");
+            bench.put(&bench.record(), &record.replace("$(id -u)", uid.trim()));
+            // What must never change.
+            bench.put(".octos/profiles/mine.json", "a key");
+            bench.put(".octos/bin/mine", "a program of mine");
+            bench.put("project/main.rs", "code");
+            bench.shell("chmod -R go= \"$HOME\"; chmod 700 \"$HOME\"/.*/bin/*");
+            bench
+        }
+
+        /// The archive a download gives, and its digest.
+        fn pack(&self, component: Component, files: &[(&str, String)]) -> String {
+            use std::os::unix::fs::PermissionsExt;
+            let target = records::target("x86_64");
+            let (folder, options, name) = match component {
+                Component::Octoscode => (
+                    format!("octoscode-{target}"),
+                    "-cJf",
+                    format!("octoscode-{target}.tar.xz"),
+                ),
+                Component::Octos => (
+                    "bundle".into(),
+                    "-czf",
+                    format!("octos-bundle-{target}.tar.gz"),
+                ),
+            };
+            let made = self.root.path().join("made");
+            std::fs::create_dir_all(made.join(&folder)).unwrap();
+            for (name, text) in files {
+                let path = made.join(&folder).join(name);
+                std::fs::write(&path, text).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let archive = self.root.path().join("archives").join(name);
+            let (base, inner) = match component {
+                Component::Octoscode => (made, &*folder),
+                Component::Octos => (made.join(folder), "."),
+            };
+            let status = std::process::Command::new("tar")
+                .arg(options)
+                .arg(&archive)
+                .arg("-C")
+                .arg(base)
+                .arg(inner)
+                .env("COPYFILE_DISABLE", "1")
+                .status();
+            assert!(status.unwrap().success());
+            hash(&std::fs::read(archive).unwrap())
+        }
+
+        /// What the stand-ins of [`tools`] do right after they changed something.
+        fn tools(&self, also: &str) {
+            std::fs::write(self.root.path().join("also"), also).unwrap();
+            // Nothing in place of them any more.
+            let own = self.root.path().join("tools");
+            std::fs::remove_dir_all(&own).unwrap();
+            std::fs::create_dir(own).unwrap();
+        }
+        /// One that is in place of the usual one.
+        fn tool(&self, name: &str, text: &str) {
+            write_tool(&self.root.path().join("tools").join(name), text);
+        }
+        /// `then` runs right after the tools' `count`-th change: 1 is the first.
+        fn after(&self, count: usize, then: &str) {
+            let root = self.root.path().display();
+            std::fs::write(self.root.path().join("count"), "0\n").unwrap();
+            self.tools(&format!(
+                "read n < '{root}/count'; n=$((n + 1)); echo $n > '{root}/count'\nif [ $n -eq {count} ]; then {then}\nfi"
+            ));
+        }
+        fn kill_after(&self, count: usize) {
+            let root = self.root.path().display();
+            self.after(count, &format!("kill -9 \"$(cat '{root}/pid')\""));
+        }
+        fn changes(&self) -> usize {
+            let count = std::fs::read_to_string(self.root.path().join("count"));
+            count.unwrap().trim().parse().unwrap()
+        }
+
+        fn shell(&self, command: &str) -> (Option<i32>, String) {
+            let own = self.root.path().join("tools");
+            // The `sh` of Debian and Ubuntu servers, where this computer has it.
+            let dash = std::path::Path::new("/bin/dash");
+            let sh = if dash.exists() {
+                "/bin/dash"
+            } else {
+                "/bin/sh"
+            };
+            let output = std::process::Command::new(sh)
+                .args(["-c", command])
+                .env_clear()
+                .env("HOME", &self.home)
+                .env("BENCH", self.root.path())
+                .env(
+                    "PATH",
+                    format!("{}:{}:/usr/bin:/bin", own.display(), tools().display()),
+                )
+                .output()
+                .unwrap();
+            let said = [output.stdout, output.stderr].concat();
+            (output.status.code(), String::from_utf8(said).unwrap())
+        }
+        /// Runs a script as on a server where only the programs in this bench's `proc` run.
+        fn run(&self, script: &str) -> (Option<i32>, String) {
+            let root = self.root.path().display();
+            let proc = format!("{root}/proc");
+            assert!(!proc.contains(' '));
+            self.shell(&format!(
+                "echo $$ > '{root}/pid'\n{}",
+                script.replace("/proc/", &format!("{proc}/"))
+            ))
+        }
+        fn update(&self) -> (Option<i32>, String) {
+            self.run(&self.update.script())
+        }
+        fn recover(&self) -> (Option<i32>, String) {
+            let interrupted = Interrupted {
+                update: self.update,
+                step: Step::Prepared,
+            };
+            self.run(&interrupted.script())
+        }
+
+        fn record(&self) -> String {
+            self.store(&format!("{}.json", self.update.from.component.name()))
+        }
+        fn store(&self, name: &str) -> String {
+            format!("{}/{name}", records::FOLDER)
+        }
+        fn program(&self, name: &str) -> String {
+            format!("{}/{name}", self.update.from.component.folder())
+        }
+        fn there(&self, path: &str) -> bool {
+            self.home.join(path).symlink_metadata().is_ok()
+        }
+        fn put(&self, path: &str, text: &str) {
+            let path = self.home.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        fn read(&self, path: &str) -> String {
+            std::fs::read_to_string(self.home.join(path)).unwrap()
+        }
+        fn tree(&self) -> Tree {
+            let (_, said) = self.shell("cd \"$HOME\" && find . -mindepth 1");
+            said.lines()
+                .map(|path| {
+                    let text = std::fs::read_to_string(self.home.join(path));
+                    (path.to_owned(), text.unwrap_or_else(|_| "folder".into()))
+                })
+                .collect()
+        }
+        /// The account after the update, going by `before`.
+        fn updated(&self, before: &Tree) -> Tree {
+            let mut tree = before.clone();
+            let folder = self.update.from.component.folder();
+            for (name, _) in self.update.from.files {
+                tree.remove(&format!("./{folder}/{name}"));
+            }
+            for (name, _) in self.update.to.files {
+                let path = format!("./{folder}/{name}");
+                let text = self.tree().remove(&path).unwrap_or_default();
+                tree.insert(path, text);
+            }
+            let record = format!("./{}", self.record());
+            let text = self.tree().remove(&record).unwrap();
+            tree.insert(record, text);
+            tree
+        }
+        /// Whether the new version is there, whole and with its record, and nothing else changed.
+        fn is_updated(&self, before: &Tree) -> bool {
+            let whole = self.update.to.files.iter().all(|(name, sha256)| {
+                let file = std::fs::read(self.home.join(self.program(name)));
+                file.is_ok_and(|file| hash(&file) == *sha256)
+            });
+            let record = std::fs::read_to_string(self.home.join(self.record()));
+            whole
+                && record.is_ok_and(|text| text.contains("\"9.1.0\""))
+                && self.tree() == self.updated(before)
+        }
+    }
+
+    #[test]
+    fn the_scripts_are_whole_and_modest() {
+        for from in &super::super::octoscode_earlier::RELEASES {
+            let to = package(from.component, from.machine).unwrap();
+            let update = Update { from, to };
+            let interrupted = Interrupted {
+                update,
+                step: Step::BackedUp,
+            };
+            for script in [update.script(), interrupted.script()] {
+                for (start, _) in script.match_indices('{') {
+                    let rest = &script[start + 1..];
+                    let name = rest.split('}').next().unwrap();
+                    let filled = script[..start].ends_with('$')
+                        || !name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+                    assert!(filled, "{name}");
+                }
+                let code: String = script
+                    .lines()
+                    .filter(|line| !line.starts_with('#'))
+                    .collect();
+                for word in [
+                    "sudo",
+                    "systemctl",
+                    "profile",
+                    "KEY",
+                    "nohup",
+                    "eval",
+                    "kill",
+                ] {
+                    assert!(!code.contains(word), "{word}");
+                }
+                assert!(script.contains(&from.record_digest()));
+            }
+            let script = update.script();
+            let addresses: Vec<&str> = script
+                .split_whitespace()
+                .filter(|word| word.contains("://"))
+                .collect();
+            assert_eq!(addresses.len(), 1);
+            assert!(addresses[0].starts_with("https://github.com/octos-org/octos"));
+            assert!(addresses[0].contains(to.version) && addresses[0].contains(to.machine));
+            assert!(script.contains(to.archive));
+            assert!(
+                !interrupted.script().contains("://"),
+                "nothing is downloaded"
+            );
+        }
+    }
+
+    /// The journal counts only if this version of Arcnix writes it, word for word.
+    #[test]
+    fn only_a_journal_of_arcnixs_own_is_known() {
+        let from = &super::super::octoscode_earlier::RELEASES[1];
+        let to = package(from.component, from.machine).unwrap();
+        let update = Update { from, to };
+        let journal = |step: &str| {
+            let text = update.entry().replace("$install_id", "aB3xyz");
+            text.replace("$(id -u)", "1000").replace("$1", step)
+        };
+        for (text, step) in [
+            ("prepared", Step::Prepared),
+            ("backed-up", Step::BackedUp),
+            ("in-place", Step::InPlace),
+            ("committed", Step::Committed),
+        ] {
+            let read = Leftover::read(&journal(text).replace('\n', ""), Some(1000));
+            assert_eq!(read, Leftover::Known(Interrupted { update, step }));
+        }
+        let good = journal("in-place");
+        for (uid, text) in [
+            (Some(1001), good.clone()),
+            (None, good.clone()),
+            (Some(1000), String::new()),
+            (Some(1000), good[..good.len() / 2].to_owned()),
+            (Some(1000), good.replace("in-place", "done")),
+            (Some(1000), good.replace("\"schema\": 1", "\"schema\": 2")),
+            (Some(1000), good.replace("\"update\"", "\"replace\"")),
+            (Some(1000), good.replace(to.version, "0.9.9")),
+            (Some(1000), good.replace("aarch64", "riscv64")),
+            (Some(1000), good.replace("aB3xyz", "")),
+            (
+                Some(1000),
+                good.replace("\"schema\"", "\"run\": \"x\", \"schema\""),
+            ),
+        ] {
+            assert_eq!(Leftover::read(&text, uid), Leftover::Unknown, "{text}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_update_replaces_only_its_own_files() {
+        for component in Component::ALL {
+            let bench = Bench::new(component);
+            let before = bench.tree();
+            let (code, said) = bench.update();
+            assert_eq!(code, Some(0), "{said}");
+            assert!(
+                said.contains("9.0.0 to ") && said.contains("9.1.0."),
+                "{said}"
+            );
+            assert!(bench.is_updated(&before), "{:?}", bench.tree());
+            let (_, open) = bench.shell("find \"$HOME/.arcnix\" ! -perm 700 ! -perm 600");
+            assert_eq!(open, "", "only this account can read the records");
+            // The same script once more finds another version, and changes nothing.
+            let after = bench.tree();
+            let (code, said) = bench.update();
+            assert_eq!(code, Some(1));
+            assert!(said.contains("is not the record of"), "{said}");
+            assert_eq!(bench.tree(), after);
+        }
+    }
+
+    /// Whatever is not as the person read it stops the update before anything is downloaded, and
+    /// before anything is changed if it comes up during the download.
+    #[cfg(unix)]
+    #[test]
+    fn what_is_not_as_expected_stops_it() {
+        let cases: &[(&str, &str)] = &[
+            (
+                "echo mine > \"$HOME/.octos/bin/clock\"",
+                "clock is not the file",
+            ),
+            ("rm \"$HOME/.octos/bin/clock\"", "clock is not the file"),
+            (
+                "mv \"$HOME/.octos/bin/clock\" \"$HOME/c\"; ln -s \"$HOME/c\" \"$HOME/.octos/bin/clock\"",
+                "clock is not the file",
+            ),
+            (
+                "echo mine > \"$HOME/.octos/bin/added\"",
+                "added is already there",
+            ),
+            (
+                "ln -s nowhere \"$HOME/.octos/bin/added\"",
+                "added is already there",
+            ),
+            ("echo >> \"$store/octos.json\"", "is not the record"),
+            ("rm \"$store/octos.json\"", "is not the record"),
+            (
+                "sed 's/9.0.0/9.0.1/' \"$store/octos.json\" > \"$HOME/r\"; mv \"$HOME/r\" \"$store/octos.json\"",
+                "is not the record",
+            ),
+            (
+                "mv \"$HOME/.arcnix\" \"$HOME/a\"; ln -s a \"$HOME/.arcnix\"",
+                "is a link",
+            ),
+            (
+                "mkdir \"$proc/77\"; ln -s \"$HOME/.octos/bin/octos\" \"$proc/77/exe\"",
+                "octos is running (process 77)",
+            ),
+        ];
+        std::thread::scope(|scope| {
+            for (case, why) in cases {
+                scope.spawn(move || {
+                    for meanwhile in [false, true] {
+                        let bench = Bench::new(Component::Octos);
+                        let vars = format!(
+                            "PATH=/usr/bin:/bin; store=\"$HOME/{}\"; proc='{}/proc'; {case}",
+                            records::FOLDER,
+                            bench.root.path().display()
+                        );
+                        if meanwhile {
+                            // While it unpacks. Its own file is only swapped, never written into.
+                            let tar = "tar \"$@\"";
+                            bench.tool("tar", &format!("{tar}; status=$?; ({vars})\nexit $status"));
+                        } else {
+                            bench.shell(&vars);
+                        }
+                        let before = bench.tree();
+                        let (code, said) = bench.update();
+                        assert_eq!(code, Some(1), "{case}: {said}");
+                        assert!(said.contains(why), "{case}: {said}");
+                        assert_eq!(said.contains("Downloading"), meanwhile, "{said}");
+                        if meanwhile {
+                            // What the case itself did stays, and nothing of the update does.
+                            let left = bench.tree();
+                            assert!(
+                                !left.keys().any(|path| {
+                                    path.contains("/change")
+                                        || path.contains("transaction")
+                                        || path.contains("/lock")
+                                }),
+                                "{case}: {left:?}"
+                            );
+                            assert!(bench.read(".octos/bin/octos").contains("9.0.0"));
+                        } else {
+                            assert_eq!(bench.tree(), before, "{case}");
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_download_that_goes_wrong_changes_nothing() {
+        let bench = Bench::new(Component::Octoscode);
+        let before = bench.tree();
+        for (tool, text, code, why) in [
+            ("curl", "exit 22", 1, "the download did not finish"),
+            (
+                "curl",
+                "while [ $# -gt 1 ]; do [ \"$1\" = -o ] && echo x > \"$2\"; shift; done",
+                1,
+                "not the expected file",
+            ),
+            (
+                "df",
+                "echo Filesystem; echo 'disk 9 9 99999 1% /'",
+                1,
+                "100 MB of free space is needed",
+            ),
+            ("curl", "kill -TERM $PPID", 143, "Downloading"),
+            ("curl", "kill -HUP $PPID; exit 1", 129, "Downloading"),
+        ] {
+            bench.tools("");
+            bench.tool(tool, text);
+            let (status, said) = bench.update();
+            assert_eq!(status, Some(code), "{said}");
+            assert!(said.contains(why), "{said}");
+            assert_eq!(bench.tree(), before, "{why}");
+        }
+    }
+
+    /// Cut off after each of its changes, one after the other, as by `kill -9`. The recovery then
+    /// always ends with the old version or the new one, whole, and nothing else is different.
+    #[cfg(unix)]
+    #[test]
+    fn it_can_be_cut_off_anywhere_and_is_recovered() {
+        for component in Component::ALL {
+            let whole = Bench::new(component);
+            whole.after(0, ":");
+            assert_eq!(whole.update().0, Some(0));
+            let changes = whole.changes();
+            assert!(changes > 20, "{changes}");
+            let next = std::sync::atomic::AtomicUsize::new(1);
+            let ends = std::sync::Mutex::new([0; 3]);
+            std::thread::scope(|scope| {
+                for _ in 0..8 {
+                    scope.spawn(|| {
+                        loop {
+                            let count = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if count > changes {
+                                break;
+                            }
+                            let end = cut_off(component, count);
+                            ends.lock().unwrap()[end] += 1;
+                        }
+                    });
+                }
+            });
+            // Before the journal, undone, done.
+            let ends = ends.into_inner().unwrap();
+            assert!(ends[0] <= 4 && ends[1] > 10 && ends[2] > 3, "{ends:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    fn cut_off(component: Component, count: usize) -> usize {
+        let bench = Bench::new(component);
+        let before = bench.tree();
+        bench.kill_after(count);
+        let (code, said) = bench.update();
+        assert_eq!(code, None, "{count}: {said}");
+        let journal = bench.store("transaction.json");
+        if !bench.there(&journal) {
+            // Its first or last moment: at most the lock is left, as by an installation.
+            let mut left = bench.tree();
+            left.retain(|path, _| !path.ends_with("/lock") && !path.contains("/.transaction."));
+            let done = left != before;
+            assert!(
+                !done
+                    || bench.is_updated(&{
+                        let mut before = before.clone();
+                        before.extend(
+                            bench
+                                .tree()
+                                .into_iter()
+                                .filter(|(path, _)| path.ends_with("/lock")),
+                        );
+                        before
+                    }),
+                "{count}: {left:?}"
+            );
+            return if done { 2 } else { 0 };
+        }
+        // Nothing else goes on from here: neither another update nor an installation.
+        bench.tools("");
+        let state = bench.tree();
+        let (code, said) = bench.update();
+        assert!(
+            code == Some(1) && said.contains("was not finished"),
+            "{count}: {said}"
+        );
+        assert_eq!(bench.tree(), state, "{count}");
+
+        // The recovery is cut off as well, a little later each time, until it comes through.
+        let mut cut = 1;
+        loop {
+            bench.kill_after(cut);
+            let (code, said) = bench.recover();
+            match code {
+                None => assert!(cut < 60, "{count}: {said}"),
+                Some(0) => break,
+                Some(_) if !bench.there(&journal) => break,
+                _ => panic!("{count}, {cut}: {said}"),
+            }
+            cut += 1;
+        }
+        let mut left = bench.tree();
+        left.retain(|path, _| !path.ends_with("/lock"));
+        if left == before {
+            return 1;
+        }
+        let lock = bench.home.join(bench.store("lock"));
+        let _ = std::fs::remove_dir(lock);
+        assert!(bench.is_updated(&before), "{count}: {left:?}");
+        2
+    }
+
+    /// The program is replaced or removed while the update moves things: what someone else put
+    /// there stays, and what was there before is kept until that is sorted out.
+    #[cfg(unix)]
+    #[test]
+    fn what_someone_else_puts_there_meanwhile_is_kept() {
+        let bench = Bench::new(Component::Octos);
+        let before = bench.tree();
+        // As the first new file is about to be linked, another one is there.
+        let clock = "\"$HOME/.octos/bin/clock\"";
+        bench.tools(&format!(
+            "case \"$2\" in */change/out/octos) echo theirs > \"$HOME/t\"; mv -f \"$HOME/t\" {clock};; esac"
+        ));
+        let (code, said) = bench.update();
+        assert_eq!(code, Some(1), "{said}");
+        assert!(said.contains("clock was changed meanwhile"), "{said}");
+        assert!(said.contains("Not everything could be put back"), "{said}");
+        assert_eq!(bench.read(".octos/bin/clock"), "theirs\n");
+        assert!(bench.read(".octos/bin/octos").contains("9.0.0"), "put back");
+        assert_eq!(bench.read(&bench.store("change/old/clock")), "clock 9.0.0");
+        let kept = bench.tree();
+        bench.tools("");
+        let (code, said) = bench.recover();
+        assert!(
+            code == Some(1) && said.contains(".octos/bin/clock\n"),
+            "{said}"
+        );
+        assert_eq!(bench.tree(), kept, "the same again, and nothing lost");
+        // Moved elsewhere, the rest comes back.
+        std::fs::rename(
+            bench.home.join(".octos/bin/clock"),
+            bench.home.join("theirs"),
+        )
+        .unwrap();
+        let (code, said) = bench.recover();
+        assert_eq!(code, Some(0), "{said}");
+        let mut after = bench.tree();
+        assert_eq!(after.remove("./theirs").as_deref(), Some("theirs\n"));
+        assert_eq!(after, before);
+    }
+
+    /// Two windows: the second one finds the first one running, whichever it is, and leaves it be.
+    #[cfg(unix)]
+    #[test]
+    fn one_change_at_a_time() {
+        let bench = Bench::new(Component::Octoscode);
+        let before = bench.tree();
+        let root = bench.root.path().display().to_string();
+        let tools = tools().display();
+        // Another update and a recovery start while the first one downloads.
+        for (name, script) in [
+            ("second", bench.update.script()),
+            (
+                "third",
+                Interrupted {
+                    update: bench.update,
+                    step: Step::Prepared,
+                }
+                .script(),
+            ),
+        ] {
+            let script = script.replace("/proc/", &format!("{root}/proc/"));
+            std::fs::write(bench.root.path().join(name), script).unwrap();
+        }
+        bench.tool(
+            "curl",
+            &format!(
+                "(PATH='{tools}':$PATH; exec 9<&-; sh '{root}/second'; echo \"second $?\"; sh '{root}/third'; echo \"third $?\") 2>&1\nexec '{tools}/curl' \"$@\""
+            ),
+        );
+        let (code, said) = bench.update();
+        assert_eq!(code, Some(0), "{said}");
+        for wanted in [
+            "Not updated: another change is still running\nsecond 1\n",
+            "Nothing was changed: another change is still running\nthird 1\n",
+        ] {
+            assert!(said.contains(wanted), "{said}");
+        }
+        assert!(bench.is_updated(&before));
+
+        // An installation holds only its own lock.
+        let bench = Bench::new(Component::Octoscode);
+        std::fs::create_dir(bench.home.join(bench.store("lock"))).unwrap();
+        let before = bench.tree();
+        let (code, said) = bench.update();
+        assert!(
+            code == Some(1) && said.contains("an installation may be running"),
+            "{said}"
+        );
+        assert_eq!(bench.tree(), before);
+    }
+
+    /// A journal, or a folder for the change, that is not this change's stays as it is.
+    #[cfg(unix)]
+    #[test]
+    fn what_it_does_not_know_is_left_alone() {
+        let bench = Bench::new(Component::Octoscode);
+        bench.put(&bench.store("change/mine"), "mine");
+        let before = bench.tree();
+        let (code, said) = bench.update();
+        assert!(
+            code == Some(1) && said.contains("change is there already"),
+            "{said}"
+        );
+        assert_eq!(bench.tree(), before);
+
+        let (_, uid) = bench.shell("id -u");
+        let good = bench.update.entry().replace("$install_id", "aB3xyz");
+        let good = good
+            .replace("$(id -u)", uid.trim())
+            .replace("$1", "in-place");
+        for journal in [
+            String::new(),
+            good.replace("9.1.0", "9.2.0"),
+            good.replace("in-place", "no-step"),
+            good.replace("in-place", ""),
+            good.replace(uid.trim(), "4294967"),
+            good.replace("{\n  \"s", "{\n  \"x\": 1,\n  \"s"),
+        ] {
+            bench.put(&bench.store("transaction.json"), &journal);
+            let before = bench.tree();
+            let (code, said) = bench.recover();
+            assert_eq!(code, Some(1), "{said}");
+            assert!(said.contains("is not what you read about"), "{said}");
+            assert_eq!(bench.tree(), before);
+        }
+        // Its own journal, while a program runs from the files it would move.
+        bench.put(&bench.store("transaction.json"), &good);
+        let proc = bench.root.path().join("proc/77");
+        std::fs::create_dir(&proc).unwrap();
+        let program = bench.home.join(bench.program("octoscode"));
+        std::os::unix::fs::symlink(program, proc.join("exe")).unwrap();
+        let before = bench.tree();
+        let (code, said) = bench.recover();
+        assert!(
+            code == Some(1) && said.contains("is running (process 77)"),
+            "{said}"
+        );
+        assert_eq!(bench.tree(), before);
     }
 }

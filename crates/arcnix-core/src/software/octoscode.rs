@@ -18,6 +18,7 @@ use semver::Version;
 use crate::automation::remote_tasks::quote;
 use crate::connection::host::HostOs;
 use crate::connection::remote::RemoteSession;
+use crate::software::octoscode_management::Leftover;
 use crate::software::octoscode_records::{self as records, Component, Owner};
 
 /// The oldest Octos server Octoscode 0.3 works with (its `MIN_OCTOS_VERSION`).
@@ -76,6 +77,12 @@ else
         fi
     done
     if [ -e "$store/lock" ] || [ -L "$store/lock" ]; then printf 'unfinished\tyes\n'; fi
+    journal=$store/transaction.json
+    if [ -f "$journal" ] && [ ! -L "$journal" ]; then
+        printf 'leftover\t%s\n' "$(head -c 4096 "$journal" | tr -d '\t\r\n')"
+    elif [ -e "$journal" ] || [ -L "$journal" ]; then
+        printf 'leftover\t\n'
+    fi
 fi
 printf 'ARCNIX_OCTOSCODE_END\n'
 "#;
@@ -151,6 +158,8 @@ pub struct Found {
     pub octos: Option<Program>,
     /// An installation holds its lock: it is running, or was ended without a chance to clean up.
     pub unfinished: bool,
+    /// A change of what is installed is running, or was cut off.
+    pub leftover: Option<Leftover>,
     /// Where the record of a missing program would go, there is something this version of Arcnix
     /// did not write, or the folders for it are not plain folders of this account.
     pub blocked: bool,
@@ -263,8 +272,10 @@ fn parse(output: &str) -> Result<Found> {
         octoscode: None,
         octos: None,
         unfinished: false,
+        leftover: None,
         blocked: false,
     };
+    let mut leftover = None;
     let (mut uid, mut octoscode_record, mut octos_record) = (None, None, None);
     for (name, value) in fields(output)? {
         let program = || {
@@ -286,11 +297,13 @@ fn parse(output: &str) -> Result<Found> {
             "octoscode-record" => octoscode_record = Some(value),
             "octos-record" => octos_record = Some(value),
             "unfinished" => found.unfinished = true,
+            "leftover" => leftover = Some(value),
             "store" => found.blocked = true,
             _ => {}
         }
     }
     found.root = uid.map(|id| id == 0);
+    found.leftover = leftover.map(|journal| Leftover::read(journal, uid));
     let home = (!found.home.is_empty()).then_some(found.home.as_str());
     for (component, program, record) in [
         (Component::Octoscode, &mut found.octoscode, octoscode_record),
@@ -755,6 +768,18 @@ mod tests {
         assert!(said.contains("\noctoscode-record\t{\"a\": 1}\noctos-record\t\nunfinished\tyes\n"));
         assert!(said.contains(&format!("\nhome\t{}\n", home.path().display())));
         assert_eq!(ran(), "");
+
+        // So is the journal of a change that did not end.
+        assert_eq!(search().leftover, None);
+        let journal = store.join("transaction.json");
+        std::fs::write(&journal, "{\n\t\"a\": 1\n}\n").unwrap();
+        assert!(run(FIND).contains("\nunfinished\tyes\nleftover\t{\"a\": 1}\n"));
+        assert_eq!(search().leftover, Some(Leftover::Unknown));
+        std::fs::remove_file(&journal).unwrap();
+        std::os::unix::fs::symlink("nowhere", &journal).unwrap();
+        assert!(run(FIND).contains("\nleftover\t\n"));
+        assert_eq!(search().leftover, Some(Leftover::Unknown));
+        std::fs::remove_file(&journal).unwrap();
 
         // Nothing is read through a folder that is a link, or no folder: it is not Arcnix's.
         let away = home.path().join("away");

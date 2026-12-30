@@ -96,6 +96,8 @@ pub enum Refusal {
     OldOctos,
     /// Another installation is running, or was cut off.
     Unfinished,
+    /// So is a change of what is installed. See [`Found::leftover`].
+    Interrupted,
     /// Something Arcnix does not know is where its records go. See [`Found::blocked`].
     Records,
 }
@@ -107,6 +109,40 @@ pub struct Installation {
     pub octoscode: bool,
     pub octos: bool,
 }
+
+/// Parts of the scripts that are the same in all of them. Each script has a `fail` of its own.
+pub(super) const FETCH: &str = r#"# Downloads an address to a file and checks its SHA-256 digest.
+fetch() {
+    echo "Downloading $1"
+    if command -v curl >/dev/null; then
+        curl -fL --proto =https --max-time 1800 -o "$3" "$1" || fail "the download did not finish"
+    else
+        wget -O "$3" "$1" || fail "the download did not finish"
+    fi
+    echo "$2  $3" | sha256sum -c - || fail "the download is not the expected file"
+}
+"#;
+pub(super) const CHECK_FOLDER: &str = r#"# Whether the folder $1 for the records is a plain one of this account, and not open to everyone.
+check_folder() {
+    if [ -L "$HOME/$1" ]; then fail "$HOME/$1 is a link"; fi
+    if [ -d "$HOME/$1" ]; then
+        [ -O "$HOME/$1" ] || fail "$HOME/$1 belongs to another account"
+        [ -z "$(find "$HOME/$1" -prune -perm -0002)" ] || fail "everyone can change $HOME/$1"
+    fi
+}
+"#;
+pub(super) const RECORD_SUM: &str = r#"# The digest of what Arcnix wrote for this account, a record or the journal of a change, without what
+# differs from one to the next: its name, the account and the step. Nothing for a file that is none
+# of this account's. A line without a name, an account or a step is none of Arcnix's.
+record_sum() {
+    if [ -L "$1" ] || [ ! -f "$1" ] || [ ! -O "$1" ]; then return 1; fi
+    sum=$(sed -e '/^  "install_id": "",$/d' -e '/^  "uid": ,$/d' -e '/^  "step": ""$/d' \
+        -e 's/^  "install_id": "[A-Za-z0-9]\{1,\}",$/  "install_id": "",/' \
+        -e 's/^  "step": "[a-z-]\{1,\}"$/  "step": ""/' \
+        -e "s/^  \"uid\": $(id -u),\$/  \"uid\": ,/" "$1" | sha256sum) || return 1
+    echo "${sum%% *}"
+}
+"#;
 
 /// `{store}` stands for [`records::FOLDER`].
 const START: &str = r#"set -eu
@@ -166,17 +202,7 @@ work=$(mktemp -d "$HOME/.octoscode-install.XXXXXX")
 mkdir "$work/octos" "$work/octoscode" "$work/records" "$work/old"
 install_id=${work##*.}
 
-# Downloads an address to a file and checks its SHA-256 digest.
-fetch() {
-    echo "Downloading $1"
-    if command -v curl >/dev/null; then
-        curl -fL --proto =https --max-time 1800 -o "$3" "$1" || fail "the download did not finish"
-    else
-        wget -O "$3" "$1" || fail "the download did not finish"
-    fi
-    echo "$2  $3" | sha256sum -c - || fail "the download is not the expected file"
-}
-# Makes a folder in the home folder, unless it is there.
+{fetch}# Makes a folder in the home folder, unless it is there.
 folder() {
     if [ ! -d "$HOME/$1" ]; then
         mkdir "$HOME/$1" || fail "$HOME/$1 cannot be made"
@@ -189,23 +215,11 @@ put() {
         ln -T "$file" "$2/${file##*/}" || fail "$2/${file##*/} cannot be put in place. What was there is unchanged"
     done
 }
-# Whether the folder $1 for the records is a plain one of this account, and not open to everyone.
-check_folder() {
-    if [ -L "$HOME/$1" ]; then fail "$HOME/$1 is a link"; fi
-    if [ -d "$HOME/$1" ]; then
-        [ -O "$HOME/$1" ] || fail "$HOME/$1 belongs to another account"
-        [ -z "$(find "$HOME/$1" -prune -perm -0002)" ] || fail "everyone can change $HOME/$1"
-    fi
-}
-# Whether the file $2 is a record that Arcnix wrote for $1 and this account. They are all the same but
-# for the installation's name, so the rest has one of these digests: one for each package. A line
-# without a name or an account is none of Arcnix's.
+{check_folder}{record_sum}# Whether the file $2 is a record that Arcnix wrote for $1 and this account: one of those of the
+# packages there were.
 known_record() {
-    if [ -L "$2" ] || [ ! -f "$2" ] || [ ! -O "$2" ]; then return 1; fi
-    sum=$(sed -e '/^  "install_id": "",$/d' -e '/^  "uid": ,$/d' \
-        -e 's/^  "install_id": "[A-Za-z0-9]\{1,\}",$/  "install_id": "",/' \
-        -e "s/^  \"uid\": $(id -u),\$/  \"uid\": ,/" "$2" | sha256sum) || return 1
-    case "$1 ${sum%% *}" in
+    sum=$(record_sum "$2") || return 1
+    case "$1 $sum" in
 {known}        return 0 ;;
     esac
     return 1
@@ -258,6 +272,9 @@ impl Found {
         if self.glibc.is_none_or(|glibc| glibc < needed) {
             return Err(Refusal::Glibc);
         }
+        if self.leftover.is_some() {
+            return Err(Refusal::Interrupted);
+        }
         if self.unfinished {
             return Err(Refusal::Unfinished);
         }
@@ -272,25 +289,46 @@ impl Found {
     }
 }
 
-/// Checks the unpacked files against the digests that go into the record.
-fn check_files(release: &Release) -> String {
-    let name = release.component.name();
-    let files: String = release
-        .files
-        .iter()
-        .map(|(file, sha256)| format!("{sha256}  {file}\n"))
-        .collect();
-    format!(
-        "(cd \"$work/{name}\" && sha256sum -c - >/dev/null) <<'END' || fail \"the unpacked files are not the expected ones\"\n{files}END\n"
-    )
+/// Downloads a package next to the folder `to`, which is there and empty, checks it, unpacks it
+/// there and tries its program. The files are checked against the digests that go into the record.
+pub(super) fn unpack(release: &Release, to: &str) -> String {
+    let (version, archive) = (release.version, release.archive);
+    let target = records::target(release.machine);
+    let files = release.digests();
+    let checked = format!(
+        "(cd \"{to}\" && sha256sum -c - >/dev/null) <<'END' || fail \"the unpacked files are not the expected ones\"\n{files}END\n"
+    );
+    match release.component {
+        Component::Octos => format!(
+            r#"
+# The Octos server and its tools.
+fetch https://github.com/octos-org/octos/releases/download/v{version}/octos-bundle-{target}.tar.gz \
+    {archive} \
+    "{to}.tar.gz"
+tar -xzf "{to}.tar.gz" -C "{to}" --no-same-owner
+"{to}/octos" --version | grep -F "octos {version} " || fail "Octos does not run here"
+{checked}"#
+        ),
+        Component::Octoscode => format!(
+            r#"
+# Octoscode.
+fetch https://github.com/octos-org/octoscode/releases/download/v{version}/octoscode-{target}.tar.xz \
+    {archive} \
+    "{to}.tar.xz"
+tar -xJf "{to}.tar.xz" -C "{to}" --no-same-owner --strip-components=1 octoscode-{target}/octoscode
+"{to}/octoscode" --version | grep -F "octoscode {version} " || fail "Octoscode does not run here"
+{checked}"#
+        ),
+    }
 }
 
-fn script(octoscode: Option<&Release>, octos: Option<&Release>) -> String {
-    let what = match (octoscode.is_some(), octos.is_some()) {
-        (true, true) => format!("Octoscode {OCTOSCODE_VERSION} and Octos {OCTOS_VERSION}"),
-        (true, false) => format!("Octoscode {OCTOSCODE_VERSION}"),
-        _ => format!("Octos {OCTOS_VERSION}"),
-    };
+pub(super) fn script(octoscode: Option<&Release>, octos: Option<&Release>) -> String {
+    let titles: Vec<String> = [octoscode, octos]
+        .into_iter()
+        .flatten()
+        .map(Release::title)
+        .collect();
+    let what = titles.join(" and ");
     let needs = Requirements::new(octoscode.is_some(), octos.is_some());
     // Those of every package there was: what is gone may have been an older one.
     let known: Vec<String> = RELEASES
@@ -312,6 +350,9 @@ fn script(octoscode: Option<&Release>, octos: Option<&Release>) -> String {
     let mut out = format!(
         "#!/bin/sh\n# Installs {what} for this account only. No sudo, no service, no change to a\n# shell profile. Nothing that is already there is replaced, but for a record of Arcnix's own whose\n# program is gone.\n{}",
         START
+            .replace("{fetch}", FETCH)
+            .replace("{check_folder}", CHECK_FOLDER)
+            .replace("{record_sum}", RECORD_SUM)
             .replace("{store}", records::FOLDER)
             .replace("{known}", &format!("{})\n", known.join(" | \\\n")))
     );
@@ -327,12 +368,7 @@ fn script(octoscode: Option<&Release>, octos: Option<&Release>) -> String {
     fi
 "#;
     }
-    let mut folders = Vec::new();
-    for part in records::FOLDER.split('/') {
-        let parent: &str = folders.last().map_or("", String::as_str);
-        let separator = if parent.is_empty() { "" } else { "/" };
-        folders.push(format!("{parent}{separator}{part}"));
-    }
+    let folders = records::folders();
     for folder in &folders {
         out += &format!("    check_folder {folder}\n");
     }
@@ -343,7 +379,11 @@ fn script(octoscode: Option<&Release>, octos: Option<&Release>) -> String {
     for folder in &folders {
         out += &format!("check_folder {folder}\nfolder {folder}\n");
     }
-    out += r#"mkdir "$store/lock" || fail "another installation may be running. If none is, remove $store/lock and run this again"
+    out += r#"# What a change of what is installed left is needed to finish it, and is not in the way after.
+if [ -e "$store/transaction.json" ] || [ -L "$store/transaction.json" ]; then
+    fail "a change of what is installed was not finished. In Arcnix, choose Look again"
+fi
+mkdir "$store/lock" || fail "another installation may be running. If none is, remove $store/lock and run this again"
 locked=yes
 
 # Before anything is downloaded.
@@ -359,35 +399,9 @@ check_free
         needs.space()
     );
     // Each is tried before either is put in place.
-    if let Some(release) = octos {
-        let target = records::target(release.machine);
-        out += &format!(
-            r#"
-# The Octos server and its tools.
-fetch https://github.com/octos-org/octos/releases/download/v{OCTOS_VERSION}/octos-bundle-{target}.tar.gz \
-    {} \
-    "$work/octos.tar.gz"
-tar -xzf "$work/octos.tar.gz" -C "$work/octos" --no-same-owner
-"$work/octos/octos" --version | grep -F "octos {OCTOS_VERSION} " || fail "Octos does not run here"
-"#,
-            release.archive
-        );
-        out += &check_files(release);
-    }
-    if let Some(release) = octoscode {
-        let target = records::target(release.machine);
-        out += &format!(
-            r#"
-# Octoscode.
-fetch https://github.com/octos-org/octoscode/releases/download/v{OCTOSCODE_VERSION}/octoscode-{target}.tar.xz \
-    {} \
-    "$work/octoscode.tar.xz"
-tar -xJf "$work/octoscode.tar.xz" -C "$work/octoscode" --no-same-owner --strip-components=1 octoscode-{target}/octoscode
-"$work/octoscode/octoscode" --version | grep -F "octoscode {OCTOSCODE_VERSION} " || fail "Octoscode does not run here"
-"#,
-            release.archive
-        );
-        out += &check_files(release);
+    for release in [octos, octoscode].into_iter().flatten() {
+        let name = release.component.name();
+        out += &unpack(release, &format!("$work/{name}"));
     }
     let releases: Vec<&Release> = [octos, octoscode].into_iter().flatten().collect();
     out += "\n# What is installed, for Arcnix to know it by later. Nothing in it is secret.\n";
@@ -418,25 +432,25 @@ tar -xJf "$work/octoscode.tar.xz" -C "$work/octoscode" --no-same-owner --strip-c
 
 /// Runs the script in the file `$1` if its SHA-256 digest is `$2`. The file is read once: what was
 /// checked is what runs, whatever becomes of the file. It ends with the script's exit status.
-const RUN: &str = r#"script=$(cat "$1"); if [ "$(printf "%s\n" "$script" | sha256sum)" != "$2  -" ]; then echo "Not installed: $1 is not the script you read, and was not run." >&2; exit 1; fi; rm -f "$1"; exec sh -c "$script""#;
+const RUN: &str = r#"script=$(cat "$1"); if [ "$(printf "%s\n" "$script" | sha256sum)" != "$2  -" ]; then echo "Nothing was changed: $1 is not the script you read, and was not run." >&2; exit 1; fi; rm -f "$1"; exec sh -c "$script""#;
 
 /// Puts the reviewed script in a new file only this account can read, and gives the line that
-/// checks the file, removes it and runs what was checked. Nothing is installed by this.
-pub fn stage(remote: &RemoteSession, installation: &Installation) -> Result<String> {
+/// checks the file, removes it and runs what was checked. Nothing is changed by this.
+pub fn stage(remote: &RemoteSession, script: &str) -> Result<String> {
     let command = format!(
         "# arcnix:octoscode:stage\nsh -c {}",
         quote(&format!(
             "set -eu; umask 077; file=$(mktemp \"$HOME/.arcnix-octoscode.XXXXXX\"); printf %s {} > \"$file\"; printf %s \"$file\"",
-            quote(&installation.script)
+            quote(script)
         ))
     );
     let output = remote.exec_without_input(&command)?;
     ensure!(
         output.exit_code == 0,
-        "Cannot write the installation script: {}",
+        "Cannot write the script: {}",
         output.stderr.trim()
     );
-    run_line(&output.stdout, &installation.script).context("Invalid installation script path")
+    run_line(&output.stdout, script).context("Invalid script path")
 }
 
 fn run_line(path: &str, script: &str) -> Option<String> {
@@ -457,6 +471,7 @@ fn run_line(path: &str, script: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::software::octoscode::Program;
+    use crate::software::octoscode_management::Leftover;
 
     fn found(machine: &str, glibc: Option<(u32, u32)>) -> Found {
         Found {
@@ -464,6 +479,7 @@ mod tests {
             account: "a".into(),
             home: "/home/a".into(),
             unfinished: false,
+            leftover: None,
             blocked: false,
             checked: false,
             system: "Linux".into(),
@@ -887,7 +903,7 @@ mod tests {
         };
         let path = format!("{}/octoscode.json", records::FOLDER);
         bench.put(&path, &bench.record_of(Component::Octoscode, "aarch64"));
-        bench.put(&format!("{}/transaction.json", records::FOLDER), "newer");
+        bench.put(&format!("{}/other.json", records::FOLDER), "newer");
         let (code, said) = bench.install_missing(octos_there());
         assert_eq!(code, Some(0), "{said}");
         assert_eq!(
@@ -895,7 +911,7 @@ mod tests {
             "x86_64-unknown-linux-gnu"
         );
         assert_ne!(bench.json("octoscode")["install_id"], "aB3xyz");
-        let other = format!("{}/transaction.json", records::FOLDER);
+        let other = format!("{}/other.json", records::FOLDER);
         assert_eq!(bench.read(&other), "newer");
     }
 
@@ -1171,6 +1187,27 @@ mod tests {
         let (code, said) = bench.install();
         assert!(code == Some(1) && said.contains("held"), "{said}");
         assert!(bench.all().is_empty());
+    }
+
+    /// What was there may be needed to finish a change that was cut off: nothing takes its place.
+    #[cfg(unix)]
+    #[test]
+    fn a_change_that_was_cut_off_comes_first() {
+        let bench = Bench::new();
+        bench.download("echo downloaded");
+        bench.put(&format!("{}/transaction.json", records::FOLDER), "any");
+        let before = bench.all();
+        let (code, said) = bench.install();
+        assert_eq!(code, Some(1));
+        assert!(said.contains("was not finished"), "{said}");
+        assert!(!said.contains("downloaded"));
+        assert_eq!(bench.all(), before);
+        let known = Found {
+            leftover: Some(Leftover::Unknown),
+            unfinished: true,
+            ..found("x86_64", Some((2, 39)))
+        };
+        assert_eq!(known.installation(), Err(Refusal::Interrupted));
     }
 
     /// The staged line runs only the script that was read, once, and ends as it ends.

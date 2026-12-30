@@ -1234,6 +1234,7 @@ mod tests {
             octoscode: program("/home/arcnix/.local/bin/octoscode"),
             octos: program("/home/arcnix/.octos/bin/octos"),
             unfinished: false,
+            leftover: None,
             blocked: false,
         }
     }

@@ -458,6 +458,7 @@ pub(crate) mod tests {
             octoscode: octoscode.then(|| program("/home/deploy/.local/bin/octoscode")),
             octos: octos.then(|| program("/home/deploy/.octos/bin/octos")),
             unfinished: false,
+            leftover: None,
             blocked: false,
         }
     }

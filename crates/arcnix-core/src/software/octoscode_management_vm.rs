@@ -1,0 +1,289 @@
+//! Changes of real packages on a real OpenSSH server: the disposable VM of
+//! tools/copilot_command_vm.py, and no other. They install packages from before those Arcnix
+//! installs, which it knows only in this crate's own tests. Each test has an account of its own, so
+//! they can run side by side.
+//!
+//! Run with ARCNIX_TEST_COMMAND_VM=<its ready file> ARCNIX_TEST_OCTOSCODE_DOWNLOAD=1
+//! cargo test -p arcnix-core --lib octoscode_management_vm -- --ignored
+use std::time::Duration;
+
+use anyhow::{Context as _, Result, bail, ensure};
+use serde_json::Value;
+
+use super::octoscode::{self, Found};
+use super::octoscode_install::{package, script, stage};
+use super::octoscode_management::{Hold, Interrupted, Leftover, Step, Update};
+use super::octoscode_records::{self as records, Component, Owner, Release};
+use crate::automation::remote_tasks::quote;
+use crate::config::model::{AuthMethod, ServerProfile};
+use crate::connection::remote::{PendingConnection, RemoteSession};
+
+const MACHINE: &str = "aarch64";
+/// What a person has in the home folder that no change may touch.
+const MINE: &str = "cd \"$HOME\" && find .octos/profiles project .octos/bin/mine -printf '%p %s %T@ %i\\n' && cat project/main.rs";
+
+fn connect(account: &str) -> Result<RemoteSession> {
+    let ready = std::env::var("ARCNIX_TEST_COMMAND_VM")
+        .context("Run tools/copilot_command_vm.py up and set ARCNIX_TEST_COMMAND_VM")?;
+    let ready: Value = serde_json::from_slice(&std::fs::read(ready)?)?;
+    let text = |value: &Value| value.as_str().map(str::to_owned).context("ready file");
+    let addr: std::net::SocketAddrV4 = text(&ready["address"])?.parse()?;
+    ensure!(addr.ip().is_private(), "Only a local VM");
+    let profile = ServerProfile {
+        id: "octoscode-management-vm".into(),
+        host: addr.ip().to_string(),
+        port: addr.port(),
+        username: account.into(),
+        auth: AuthMethod::Password,
+        ..Default::default()
+    };
+    let pending = PendingConnection::open(&profile)?;
+    let fingerprint = pending.fingerprint().to_owned();
+    pending.authenticate(&text(&ready["accounts"][account])?, &fingerprint)
+}
+
+/// The account, and the way a reviewed script gets there and is run.
+struct Server(RemoteSession);
+
+impl Server {
+    fn exec(&self, command: &str) -> Result<String> {
+        Ok(self.0.exec(command)?.stdout)
+    }
+    fn find(&self) -> Result<Found> {
+        octoscode::find(&self.0)
+    }
+    fn check(&self) -> Result<Found> {
+        octoscode::check(&self.0, &self.find()?)
+    }
+    /// Starts the line the terminal would get, after `first`.
+    fn start(&self, script: &str, first: &str) -> Result<()> {
+        let line = stage(&self.0, script)?;
+        let line = format!("{first}\n{line}; echo \"status $?\"; echo ENDED");
+        self.exec(&format!(
+            "cd \"$HOME\" && rm -f log; nohup sh -c {} > log 2>&1 < /dev/null &",
+            quote(&line)
+        ))?;
+        Ok(())
+    }
+    /// What it said until `end`.
+    fn until(&self, end: &str) -> Result<String> {
+        for _ in 0..900 {
+            let said = self.exec("cat \"$HOME/log\"")?;
+            if said.contains(end) {
+                return Ok(said);
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        bail!("it did not say {end}")
+    }
+    fn run(&self, script: &str) -> Result<String> {
+        self.start(script, ":")?;
+        self.until("ENDED\n")
+    }
+}
+
+fn known(found: &Found) -> Option<Interrupted> {
+    match found.leftover {
+        Some(Leftover::Known(interrupted)) => Some(interrupted),
+        _ => None,
+    }
+}
+
+/// Installs the earlier package, then updates it: while it runs, cut off at two places, and whole.
+fn update(component: Component, account: &str) -> Result<()> {
+    if std::env::var("ARCNIX_TEST_OCTOSCODE_DOWNLOAD").as_deref() != Ok("1") {
+        eprintln!("skipped: ARCNIX_TEST_OCTOSCODE_DOWNLOAD is not 1");
+        return Ok(());
+    }
+    let server = Server(connect(account)?);
+    let left = "cd \"$HOME\" && find . -mindepth 1 -maxdepth 1 | sort";
+    let before = server.exec(left)?;
+    ensure!(
+        !["./.octos\n", "./.local\n", "./.arcnix\n"]
+            .iter()
+            .any(|name| before.contains(name)),
+        "left from an earlier run"
+    );
+    let test = std::panic::AssertUnwindSafe(|| change(component, account, &server));
+    let done = std::panic::catch_unwind(test);
+    // Nothing of this was there before.
+    server.exec(
+        "cd \"${HOME:?}\" && pkill -u \"$(id -u)\" -x 'octos|octoscode|sleep'; rm -rf .octos .local .arcnix .cache/octos project stub log asked",
+    )?;
+    done.unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+    let after = server.exec(left)?;
+    assert_eq!(after, before, "nothing else is left");
+    Ok(())
+}
+
+fn change(component: Component, account: &str, server: &Server) -> Result<()> {
+    let from: &'static Release = records::releases()
+        .filter(|release| release.component == component && release.machine == MACHINE)
+        .last()
+        .context("no earlier package")?;
+    let to = package(component, MACHINE).context("no package")?;
+    let wanted = Update { from, to };
+    ensure!(from.version != to.version);
+    // The other one is somebody else's. This Octos never answers, so Octoscode waits for it.
+    let program = component.program();
+    let (first, start) = match component {
+        Component::Octoscode => (
+            script(Some(from), None),
+            format!("OCTOSCODE_NO_AUTO_INSTALL=1 script -qfc \"$HOME/{program}\" /dev/null"),
+        ),
+        Component::Octos => (
+            script(None, Some(from)),
+            format!("\"$HOME/{program}\" serve"),
+        ),
+    };
+    let other = match component {
+        Component::Octoscode => ".octos/bin/octos",
+        Component::Octos => ".local/bin/octoscode",
+    };
+    let version = match component {
+        Component::Octoscode => "octos 2.0.3",
+        Component::Octos => "octoscode 0.3.1",
+    };
+
+    let said = server.run(&first)?;
+    ensure!(said.contains("status 0\n"), "{said}");
+    server.exec(&format!(
+        "cd \"$HOME\" && umask 077 && mkdir -p .octos/profiles .octos/bin .local/bin project && echo key > .octos/profiles/mine.json && echo mine > .octos/bin/mine && echo code > project/main.rs && printf '#!/bin/sh\\n[ \"$1\" = --version ] && {{ echo \"{version}\"; exit; }}\\nexec sleep 60\\n' > {other} && chmod 700 {other}"
+    ))?;
+    let mine = server.exec(MINE)?;
+    let whole = |server: &Server, release: &'static Release| -> Result<Found> {
+        let found = server.check()?;
+        let program = found.program(component).context("not found")?;
+        assert_eq!(program.owner, Owner::Managed(release));
+        assert_eq!(
+            program.version.as_ref().map(ToString::to_string).as_deref(),
+            Some(release.version)
+        );
+        assert_eq!((found.leftover, found.unfinished), (None, false));
+        assert_eq!(server.exec(MINE)?, mine, "a person's own files");
+        Ok(found)
+    };
+
+    // Before it is checked there is nothing to offer.
+    let recorded = server.find()?;
+    assert_eq!(recorded.update(component), Err(Hold::Unverified));
+    let found = whole(server, from)?;
+    assert_eq!(found.update(component), Ok(wanted));
+    let theirs = match component {
+        Component::Octoscode => Component::Octos,
+        Component::Octos => Component::Octoscode,
+    };
+    assert_eq!(found.update(theirs), Err(Hold::External));
+    let script = wanted.script();
+
+    // Running, as this account and as another one.
+    let running = format!(
+        "nohup sh -c {} > /dev/null 2>&1 < /dev/null & sleep 2",
+        quote(&start)
+    );
+    server.exec(&running)?;
+    let said = server.run(&script)?;
+    assert!(
+        said.contains(&format!("{program} is running (process ")),
+        "{said}"
+    );
+    assert!(
+        said.contains("status 1\n") && !said.contains("Downloading"),
+        "{said}"
+    );
+    server.exec(&format!(
+        "pkill -u \"$(id -u)\" -x {}; sleep 1",
+        component.name()
+    ))?;
+    if component == Component::Octos {
+        let root = Server(connect("root")?);
+        let path = format!("/home/{account}/{program}");
+        root.exec(&format!(
+            "mkdir -p /tmp/arcnix-root; cd /tmp/arcnix-root; HOME=$PWD nohup {path} serve > /dev/null 2>&1 < /dev/null & sleep 2"
+        ))?;
+        let said = server.run(&script);
+        root.exec(&format!(
+            "pkill -u 0 -xf '{path} serve'; sleep 1; rm -rf /tmp/arcnix-root"
+        ))?;
+        let said = said?;
+        assert!(said.contains("another account runs "), "{said}");
+    }
+    whole(server, from)?;
+
+    // Ended for good while it downloads. What it started goes on, and still holds the lock.
+    server.start(&script, "echo \"pid $$\"")?;
+    server.until("Downloading")?;
+    server.exec("pkill -9 -u \"$(id -u)\" -f '^sh -c #!/bin/sh'")?;
+    let found = server.find()?;
+    let interrupted = known(&found).context("no journal")?;
+    assert_eq!(
+        (interrupted.update, interrupted.step),
+        (wanted, Step::Prepared)
+    );
+    let checked = octoscode::check(&server.0, &found)?;
+    assert_eq!(checked.update(component), Err(Hold::Unfinished));
+    server.exec("pkill -9 -u \"$(id -u)\" -x 'curl|wget' ; sleep 0.5")?;
+    let said = server.run(&interrupted.script())?;
+    assert!(
+        said.contains("had changed nothing") && said.contains("status 0\n"),
+        "{said}"
+    );
+    whole(server, from)?;
+
+    // And right after it moved the first file away.
+    let stub = "mkdir -p \"$HOME/stub\"; printf '#!/bin/sh\\n/usr/bin/mv \"$@\"\\ncase \"$*\" in */change/out/*) kill -9 $PPID;; esac\\n' > \"$HOME/stub/mv\"; chmod 700 \"$HOME/stub/mv\"; PATH=\"$HOME/stub:$PATH\"";
+    server.start(&script, stub)?;
+    let said = server.until("ENDED\n")?;
+    assert!(said.contains("status 137\n"), "{said}");
+    let found = server.find()?;
+    let interrupted = known(&found).context("no journal")?;
+    assert_eq!(interrupted.step, Step::BackedUp);
+    // Another change does not go on from here.
+    let said = server.run(&script)?;
+    assert!(
+        said.contains("an earlier change was not finished"),
+        "{said}"
+    );
+    let recovery = interrupted.script();
+    let said = server.run(&recovery)?;
+    assert!(
+        said.contains("is there as before") && said.contains("status 0\n"),
+        "{said}"
+    );
+    whole(server, from)?;
+    let said = server.run(&recovery)?;
+    assert!(
+        said.contains("is not what you read about") && said.contains("status 1\n"),
+        "{said}"
+    );
+
+    // Whole.
+    let said = server.run(&script)?;
+    assert!(
+        said.contains("Updated ") && said.contains("status 0\n"),
+        "{said}"
+    );
+    let found = whole(server, to)?;
+    assert_eq!(found.update(component), Err(Hold::Current));
+    let said = server.run(&script)?;
+    assert!(
+        said.contains("is not the record of") && said.contains("status 1\n"),
+        "{said}"
+    );
+    whole(server, to)?;
+    let extra = server.exec(&format!("ls -A \"$HOME/{}\"", records::FOLDER))?;
+    assert_eq!(extra, format!("{}.json\n", component.name()));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires tools/copilot_command_vm.py, and downloads published packages"]
+fn octoscode_is_updated_and_recovered() -> Result<()> {
+    update(Component::Octoscode, "deploy")
+}
+
+#[test]
+#[ignore = "requires tools/copilot_command_vm.py, and downloads published packages"]
+fn octos_is_updated_and_recovered() -> Result<()> {
+    update(Component::Octos, "noterm")
+}

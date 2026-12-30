@@ -16,8 +16,12 @@ pub mod nginx_config;
 pub mod nginx_site;
 pub mod octos;
 pub mod octoscode;
+#[cfg(test)]
+mod octoscode_earlier;
 pub mod octoscode_install;
 pub mod octoscode_management;
+#[cfg(test)]
+mod octoscode_management_vm;
 pub mod octoscode_records;
 pub mod packages;
 pub mod pgadmin;

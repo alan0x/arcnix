@@ -46,6 +46,12 @@ impl Component {
     }
 }
 
+/// [`FOLDER`] and the folders it is in, the outermost first.
+pub(super) fn folders() -> Vec<&'static str> {
+    let parents = FOLDER.match_indices('/').map(|(end, _)| &FOLDER[..end]);
+    parents.chain([FOLDER]).collect()
+}
+
 /// One installed file: its name in [`Component::folder`], and its SHA-256 digest.
 pub type File = (&'static str, &'static str);
 
@@ -198,6 +204,15 @@ pub static RELEASES: [Release; 4] = [
     },
 ];
 
+/// Those, and in this crate's own tests the packages before them, to have something to update.
+pub(super) fn releases() -> impl Iterator<Item = &'static Release> {
+    #[cfg(test)]
+    let earlier: &[Release] = &super::octoscode_earlier::RELEASES;
+    #[cfg(not(test))]
+    let earlier: &[Release] = &[];
+    RELEASES.iter().chain(earlier)
+}
+
 /// Whose a program is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Owner {
@@ -244,11 +259,29 @@ struct RecordedFile {
     sha256: String,
 }
 
+/// The digest of what a script writes, without what the shell fills in.
+pub(super) fn digest(text: &str) -> String {
+    let blank = ["$install_id", "$(id -u)", "$1"];
+    let text = blank
+        .iter()
+        .fold(text.to_owned(), |text, name| text.replace(name, ""));
+    hash(text.as_bytes())
+}
+
 pub(super) fn target(machine: &str) -> String {
     format!("{machine}-unknown-linux-gnu")
 }
 
 impl Release {
+    /// Its name and version, for people.
+    pub(super) fn title(&self) -> String {
+        let name = match self.component {
+            Component::Octoscode => "Octoscode",
+            Component::Octos => "Octos",
+        };
+        format!("{name} {}", self.version)
+    }
+
     /// The record of this package, for the installation script: a here-document in which the shell
     /// fills in the account's user id and `$install_id`.
     pub(super) fn record(&self) -> String {
@@ -272,12 +305,13 @@ impl Release {
     /// The digest of the record of this package without what differs from one installation to the
     /// next: the installation script compares a record that is there with it, byte for byte.
     pub(super) fn record_digest(&self) -> String {
-        let text = self.record();
-        hash(
-            text.replace("$install_id", "")
-                .replace("$(id -u)", "")
-                .as_bytes(),
-        )
+        digest(&self.record())
+    }
+
+    /// Its files, for `sha256sum -c`.
+    pub(super) fn digests(&self) -> String {
+        let line = |(file, sha256): &File| format!("{sha256}  {file}\n");
+        self.files.iter().map(line).collect()
     }
 
     fn matches(&self, record: &Record) -> bool {
@@ -327,9 +361,7 @@ pub(super) fn known(
             record.schema == SCHEMA && Some(record.uid) == uid && !record.install_id.is_empty()
         })
         .and_then(|record| {
-            RELEASES
-                .iter()
-                .find(|release| release.component == component && release.matches(&record))
+            releases().find(|release| release.component == component && release.matches(&record))
         })
 }
 

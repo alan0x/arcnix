@@ -157,6 +157,7 @@ mod tests {
             octoscode: octoscode.then(|| program(None)),
             octos: octos.map(program),
             unfinished: false,
+            leftover: None,
             blocked: false,
         }
     }
