@@ -5,7 +5,7 @@
 //!
 //! Run with ARCNIX_TEST_COMMAND_VM=<its ready file> ARCNIX_TEST_OCTOSCODE_DOWNLOAD=1
 //! cargo test -p arcnix-core --lib octoscode_management_vm -- --ignored
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use serde_json::Value;
@@ -18,7 +18,6 @@ use crate::automation::remote_tasks::quote;
 use crate::config::model::{AuthMethod, ServerProfile};
 use crate::connection::remote::{PendingConnection, RemoteSession};
 
-const MACHINE: &str = "aarch64";
 /// What a person has in the home folder that no change may touch.
 const MINE: &str = "cd \"$HOME\" && find .octos/profiles project .octos/bin/mine -printf '%p %s %T@ %i\\n' && cat project/main.rs";
 
@@ -49,6 +48,10 @@ impl Server {
     fn exec(&self, command: &str) -> Result<String> {
         Ok(self.0.exec(command)?.stdout)
     }
+    /// The processor, as the packages name it: the tests run on either.
+    fn machine(&self) -> Result<String> {
+        Ok(self.exec("uname -m")?.trim_end().to_owned())
+    }
     fn find(&self) -> Result<Found> {
         octoscode::find(&self.0)
     }
@@ -65,9 +68,10 @@ impl Server {
         ))?;
         Ok(())
     }
-    /// What it said until `end`.
+    /// What it said until `end`. An emulated server takes minutes for what others do in seconds.
     fn until(&self, end: &str) -> Result<String> {
-        for _ in 0..900 {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(600) {
             let said = self.exec("cat \"$HOME/log\"")?;
             if said.contains(end) {
                 return Ok(said);
@@ -89,6 +93,13 @@ fn known(found: &Found) -> Option<Interrupted> {
     }
 }
 
+/// Waits until the program runs, which takes an emulated server a while.
+fn started(name: &str) -> String {
+    format!(
+        "for i in $(seq 300); do pgrep -u \"$(id -u)\" -x {name} > /dev/null && break; sleep 0.1; done"
+    )
+}
+
 /// Starts the program for real once the script has copied it, as from another terminal. Nothing is
 /// changed then, and the program goes on; it is ended here.
 fn started_during_the_backup(
@@ -100,7 +111,8 @@ fn started_during_the_backup(
     let name = component.name();
     let start = quote(start);
     let text = format!(
-        "#!/bin/sh\n/usr/bin/ln \"$@\" || exit\ncase \"$*\" in */change/old/{name}) nohup sh -c {start} > /dev/null 2>&1 < /dev/null 9<&- & sleep 2;; esac\n"
+        "#!/bin/sh\n/usr/bin/ln \"$@\" || exit\ncase \"$*\" in */change/old/{name}) nohup sh -c {start} > /dev/null 2>&1 < /dev/null 9<&- &\n    {};; esac\n",
+        started(name)
     );
     server.exec(&format!(
         "mkdir -p \"$HOME/stub\" && printf %s {} > \"$HOME/stub/ln\" && chmod 700 \"$HOME/stub/ln\"",
@@ -149,7 +161,7 @@ fn taken_meanwhile(
         _ => &*format!("/usr/bin/{tool}"),
     };
     let text = format!(
-        "#!/bin/sh\nfor last; do :; done\ncase $last in *{member})\n    set -- \"$HOME/{}/change\"/{place} \"$@\"\n    echo mine > \"$HOME/stub/mine\"; ls -i \"$HOME/stub/mine\" | cut -d' ' -f1 > \"$HOME/stub/number\"\n    echo \"$1\" > \"$HOME/stub/place\"; mv -f \"$HOME/stub/mine\" \"$1\"; shift;;\nesac\nexec {real} \"$@\"\n",
+        "#!/bin/sh\nfor last; do :; done\ncase $last in *{member})\n    set -- \"$HOME/{}/change\"/{place} \"$@\"\n    echo mine > \"$HOME/stub/mine\"; ls -i \"$HOME/stub/mine\" | cut -d' ' -f1 > \"$HOME/stub/number\"\n    echo \"$1\" > \"$HOME/stub/place\"; /usr/bin/mv -f \"$HOME/stub/mine\" \"$1\"; shift;;\nesac\nexec {real} \"$@\"\n",
         records::FOLDER
     );
     server.exec(&format!(
@@ -212,11 +224,12 @@ fn with_account(account: &str, test: impl Fn(&Server) -> Result<()>) -> Result<(
 
 /// Installs the earlier package, then updates it: while it runs, cut off at two places, and whole.
 fn update(component: Component, account: &str, server: &Server) -> Result<()> {
+    let machine = server.machine()?;
     let from: &'static Release = records::releases()
-        .filter(|release| release.component == component && release.machine == MACHINE)
+        .filter(|release| release.component == component && release.machine == machine)
         .last()
         .context("no earlier package")?;
-    let to = package(component, MACHINE).context("no package")?;
+    let to = package(component, &machine).context("no package")?;
     ensure!(from.version != to.version);
     // The other one is somebody else's. This Octos never answers, so Octoscode waits for it.
     let program = component.program();
@@ -273,8 +286,9 @@ fn update(component: Component, account: &str, server: &Server) -> Result<()> {
 
     // Running, as this account and as another one.
     let running = format!(
-        "nohup sh -c {} > /dev/null 2>&1 < /dev/null & sleep 2",
-        quote(&start)
+        "nohup sh -c {} > /dev/null 2>&1 < /dev/null & {}",
+        quote(&start),
+        started(component.name())
     );
     server.exec(&running)?;
     let said = server.run(&script)?;
@@ -294,7 +308,8 @@ fn update(component: Component, account: &str, server: &Server) -> Result<()> {
         let root = Server(connect("root")?);
         let path = format!("/home/{account}/{program}");
         root.exec(&format!(
-            "mkdir -p /tmp/arcnix-root; cd /tmp/arcnix-root; HOME=$PWD nohup {path} serve > /dev/null 2>&1 < /dev/null & sleep 2"
+            "mkdir -p /tmp/arcnix-root; cd /tmp/arcnix-root; HOME=$PWD nohup {path} serve > /dev/null 2>&1 < /dev/null & {}",
+            started(component.name())
         ))?;
         let said = server.run(&script);
         root.exec(&format!(
@@ -470,8 +485,9 @@ fn octos_is_updated_and_recovered() -> Result<()> {
 /// Octos and all that is the person's stays. A copy from elsewhere is found after that, and then
 /// Arcnix installs its own again.
 fn remove(server: &Server) -> Result<()> {
-    let release = package(Component::Octoscode, MACHINE).context("no package")?;
-    let octos = package(Component::Octos, MACHINE).context("no package")?;
+    let machine = server.machine()?;
+    let release = package(Component::Octoscode, &machine).context("no package")?;
+    let octos = package(Component::Octos, &machine).context("no package")?;
     let both = script(Some(release), Some(octos));
     let said = server.run(&both)?;
     ensure!(said.contains("status 0\n"), "{said}");
