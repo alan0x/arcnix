@@ -33,6 +33,10 @@
 - **自动化与备份** — 跨主机执行脚本、管理 cron 与 systemd 定时器、对比多机配置，以及从 restic 快照恢复文件。
 - **本机桌面与 WSL** — 内置本机桌面体验（支持只读/读写模式），Windows 下可直接管理 WSL 发行版而无需配置 SSH。
 
+### 开发中，尚未包含在任何安装包中
+
+- **应用中心里的 Octoscode** — 查找、安装和打开 Octoscode。它是独立的编程代理，在服务器上以你自己的账号运行。每个脚本都由你先阅读，再亲自启动。它的权限比 Copilot 大，也不经过 Copilot 的批准。[工作方式](docs/zh-cn/octoscode.md)。
+
 ## 下载安装
 
 提供 **Windows (x64)**、**macOS (Apple Silicon / Intel)** 与 **Linux (x64 / ARM64)** 安装包，可前往[官网下载页](https://arcnix.org/zh-cn/#downloads)或 [GitHub Releases](https://github.com/arcnix-org/arcnix/releases) 获取。

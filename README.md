@@ -33,6 +33,10 @@ Traditional server management software (web panels and agent-based dashboards) i
 - **Automation & backups** — Run scripts across hosts, manage cron / systemd timers, compare configs, and restore files from restic snapshots.
 - **Local desktop & WSL** — Built-in local desktop mode (with read-only/read-write demo) and direct WSL access on Windows without SSH.
 
+### In development, not in any download
+
+- **Octoscode in App Center** — Find, install and open Octoscode, a separate coding agent that runs on the server in your own account there. You read every script and start it yourself. It has more rights than Copilot and none of its approvals. [How it works](docs/en/octoscode.md).
+
 ## Downloads
 
 Desktop packages are available for **Windows (x64)**, **macOS (Apple Silicon & Intel)**, and **Linux (x64 & ARM64)** on [arcnix.org](https://arcnix.org/#downloads) and [GitHub Releases](https://github.com/arcnix-org/arcnix/releases).
