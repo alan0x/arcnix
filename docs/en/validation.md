@@ -2,17 +2,17 @@
 
 ## Octoscode release review, PR 10 (2026-12-30)
 
-The question is where Octoscode could be released, and what that rests on. **Nothing is enabled:** `tools/release_targets.py` is unchanged, and no package contains it. How a platform is approved, and how to take it back, is in [Releases](releasing.md#octoscode-release-review).
+**Hold distribution on all five desktop targets.** The production matrix in `tools/release_targets.py` still excludes `octoscode`. Linux ARM64 has the most evidence for a future internal candidate. No feature-enabled package has completed a native window walkthrough. See [candidate testing and release approval](releasing.md#octoscode-release-review).
 
-**By platform of the desktop app.** *Run here* means run for this review at the commits named below. *Reviewer* means the independent run of the M3 review at `fe40077`.
+**Desktop evidence.** The four combinations are the default build, Octoscode alone, the three released Copilot features and both sets together. The automated test and build columns refer to the PR 10 commits listed below. The independent M3 review at `fe40077` also ran all four automated suites on Apple silicon.
 
-| Desktop platform | Automated tests | Release build | Window, by mouse and keyboard | Blocker |
+| Desktop target | Automated tests | Optimized builds | Window evidence | Recommendation and missing checks |
 | --- | --- | --- | --- | --- |
-| macOS, Apple silicon | Run here, all four sets of features. Reviewer: the same | Run here, all four | **Not done.** Prior: the first preview was accepted (2026-12-23), before App Center had it, in a build steered through its web view | The walkthrough in the packaged app |
-| Linux ARM64 | Run here on Ubuntu 24.04: without the feature and with it | Run here, both | Run here, English and Chinese | None found. One system only (Ubuntu 24.04, X11, no graphics card) |
-| Linux x64 | Not run | Not run | Not done | All of it |
-| Windows x64 | Not run for this branch | Not run | Not done | All of it |
-| macOS, Intel | Not run | Not run | Not done | All of it |
+| macOS ARM64 | All four | All four | Earlier WebView preview predates App Center | Hold. Test the packaged UI in both languages and verify Copilot isolation. |
+| Linux ARM64 | Default and Octoscode | Both | English and Chinese on Ubuntu 24.04 X11, debug build | First choice for internal testing only. Packaged UI, recovery and existing app checks remain open. |
+| Linux x64 | Pending | Pending | Pending | Hold. Run native desktop tests, builds and a packaged walkthrough. The emulated server is separate. |
+| Windows x64 | Pending on this branch | Pending | Pending | Hold. Test the native build, installer, portable archive and packaged UI. |
+| macOS Intel | Pending | Pending | Pending | Hold. Test the native build, disk image and packaged UI on Intel. |
 
 **By server.** All with accounts made for this in virtual machines, the published packages, and SSH with passwords.
 
@@ -35,15 +35,31 @@ An update can be tried only from packages the publisher released earlier, since 
 - **A folder** with a space and Chinese characters in its name, from its menu in Files: Octoscode ran in that folder, with its own downloads turned off, as the server's process list says.
 - **Servers it can't work on.** Without a PTY the terminal tab says that the server refused one, and nothing runs; the script's file stays. An address that can't be reached shows the connection's error, and nothing of Octoscode.
 - **Existing entries.** A build without the feature shows the same nine applications with the same buttons (Docker, Nginx, Caddy, Redis, PostgreSQL, pgAdmin, Git, htop, Certbot), and the word Octoscode nowhere, also when it is installed on the server. **Install…** of Docker opens its plan as before. Settings are the same in both, without Copilot.
-- **Candidate programs.** Optimized builds for macOS ARM64 with no feature, `octoscode`, the released three and all four, and for Linux ARM64 with none and `octoscode`, were asked with `--build-features` and given to the real packager for each platform. It took only the released three for macOS ARM64, and only the one with none for the others. The macOS disk image and the Linux archive were made from those; the image passed `tools/macos_dmg_smoke.sh`. Nothing was uploaded.
+- **Candidate programs.** Optimized builds for macOS ARM64 with no feature, `octoscode`, the released three and all four, and for Linux ARM64 with none and `octoscode`, were asked with `--build-features` and given to the real packager for each platform. It accepted the three released features on macOS ARM64 and the default build on Linux ARM64. The macOS disk image and the Linux archive were made from those; the image passed `tools/macos_dmg_smoke.sh`. Nothing was uploaded.
 - **Release tests** now refuse `octoscode` for all five platforms, alone and beside what ships there, and hold it to being independent of every other feature.
 - **Found and fixed:** an installation of both programs asked for 600 MB, the space of Octos alone. It needs 700 MB.
-- **With the current `main`** (0.9.0, `8598c32e`), merged in a separate copy: nine files conflict, five of them documents. For Octoscode this branch is right, and for the rest `main`; its lock file fits as it is. The result passes 1149 tests of `arcnix-core` and 410, 412, 417 and 419 of the desktop, and the formatting. Built on Linux ARM64, it showed App Center and the reviewed script in its window. That merge is not on any branch.
-- **Results** at `13363eb7`: on macOS ARM64 1056 tests of `arcnix-core` pass, and 408 of the desktop without features, 410 with `octoscode`, 415 with the three released Copilot features and 417 with all four; Clippy for all four, the formatting and the 10 release tests pass. On Linux ARM64, at `1072b851` with the same application, 1041, 410 without the feature and 412 with it. The 9 tests on a real server pass on ARM64 and on the emulated x86-64.
+- **Integration rehearsal.** A separate checkout merged this feature with `upstream/main` at `8598c32e` (0.9.0). The fork's `origin/main` was `d4c2ac67` at review. Nine files conflicted, including five documents. The rehearsal kept the feature work for Octoscode and the upstream versions elsewhere, including the lockfile. Formatting passed, as did 1149 core tests and 410, 412, 417 and 419 desktop tests. A Linux ARM64 build showed App Center and the script review. The result was never committed and establishes no CI result for a merged branch.
+- **Results** at `13363eb7`: on macOS ARM64 1056 tests of `arcnix-core` pass, and 408 of the desktop without features, 410 with `octoscode`, 415 with the three released Copilot features and 417 with all four; Clippy for all four, the formatting and the 10 release tests pass. On Linux ARM64, at `1072b851` with the same application, 1041, 410 without the feature and 412 with it. All nine SSH tests passed on the ARM64 VM and the emulated x86-64 VM.
 
 **The emulated x86-64 server is slow,** and that showed something. While the computer was busy with other builds, signing in and `--version` took longer than Arcnix waits (15 and 4 seconds), and tests failed. Arcnix then said that the files were not verified yet, and offered neither an update nor a removal. Nothing was changed. Run with nothing beside them, the tests pass. It also showed two faults in the tests themselves, which are fixed: a stand-in for `mv` that called itself until the system refused more processes, and a program that was given two seconds to start. On the faster ARM64 server these had not been noticed; it passes with the repaired tests as well.
 
 **Not tested:** the packaged app's window on any platform; Windows, Intel Mac and Linux x64; a real x86-64 or macOS server; Wayland; a screen reader; Octoscode with a provider key, or any request to a model; a power loss; a home folder on NFS. What stays open from M3, below, still does.
+
+### Follow-up verification on macOS ARM64
+
+- **Help and recovery messages (`22766c4a`).** The 30 prior review tests, the installation lock test and the conflict recovery test passed. They are included in the 1056 core tests that passed. Desktop passes were 408 by default, 410 with Octoscode, 415 with the three Copilot features and 417 with both sets. Ignored tests are excluded. Formatting and Clippy for both crates with Octoscode enabled passed.
+- **Packaged help (`3204932c`).** The Linux ARM64 archive test reproduced both broken links before the fix. It now verifies both README links and compares the packaged pages byte for byte with their sources. All 23 tests in `cargo xtask release-check` passed, including simulated publication. A separate fixture check covered both Linux archives, Windows ZIP and installer staging, and both Mac staging directories. Native packaging tools were simulated for Windows and macOS.
+- **Scope.** `cargo xtask matrix` still excludes Octoscode on all five targets. No feature-enabled candidate was packaged or published. The SSH, optimized builds and native UI evidence above comes from earlier runs.
+
+### Evidence still required for a distribution decision
+
+| Area | Existing evidence | Open checks |
+| --- | --- | --- |
+| Update and recovery | SSH tests with earlier packages on ARM64 and QEMU x86-64 | Native x86-64 server and packaged user flow. Record the no-update state separately while the catalog has no upgrade. |
+| Accounts and terminal | Linux ARM64 debug window, two accounts and manual Enter | Repeat with the packaged app. Verify command routing when switching accounts mid-review. |
+| Window controls | Narrow Chinese window, keyboard, Escape, folder selection, disconnect and reconnect | Copy a path, cancel at each step and repeat reconnect tests in both languages in the package. |
+| Existing applications | Nine entries compared and Docker's installation plan opened | Compare discovery, permissions and installation for Docker, Nginx, pgAdmin, Git and htop in disposable environments. |
+| Integration | Local merge rehearsal only | CI on the actual integration commit and a separate distribution decision for each target. |
 
 ## Changing Octoscode, M3 (2026-12-29)
 

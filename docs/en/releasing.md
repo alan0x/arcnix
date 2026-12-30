@@ -241,34 +241,56 @@ Octoscode in App Center ([help](octoscode.md)) is behind the `octoscode` feature
 approved for it, and no release contains it.** The evidence so far, by platform and server, is in the
 [validation log](validation.md#octoscode-release-review-pr-10-2026-12-30).
 
-A platform is approved on its own, with evidence from that platform. What was seen on one says
-nothing about another. The remote side counts separately: a Linux server on x86-64 or ARM64.
+### Internal candidate for one desktop target
 
-### Before a platform is approved
+Get explicit approval to test a named target and commit locally. This approval covers only
+the internal candidate. Keep the published feature matrix and release jobs unchanged.
 
-- [ ] The branch is merged with the current `main`, and CI passes on the result on all platforms.
-- [ ] On that platform, in the packaged app: find, install, open, close, check, remove and install
-      again, on an x86-64 and on an ARM64 server, in English and in Chinese.
-- [ ] Two accounts of one server: what one installs, the other does not see. A script or command goes
-      only to the account it was shown for.
-- [ ] Nothing runs before **Enter**. Cancel, disconnect and quit at each step.
-- [ ] Docker, Nginx, pgAdmin, Git and htop in App Center are as in a build without the feature.
-- [ ] Copilot still asks before it sends anything, changes nothing, and offers no **Run** or **Save**.
-- [ ] One conversation with a real provider key, or the release notes say that this was not tested.
+1. Start from the intended integration commit in an isolated checkout with its own build and
+   package directories. Record the commit, target, native host and baseline `cargo xtask matrix`.
+2. In that checkout only, prepare a review patch that adds `octoscode` to the selected target
+   alongside its existing features. Keep it independent of `COPILOT`. Update the corresponding
+   test expectations for that exact set. Retain the feature inventory, checks for every other
+   target and rejection of unexpected combinations. Keep the packager's feature check enabled.
+3. On the native host, run `cargo xtask release-check`, `cargo xtask release-test --target TRIPLE`
+   with the host triple, then `cargo xtask package`. Record the review patch, package checksum
+   and the packaged executable's `--build-features` output. Compare it to the expected set.
+4. Test the package on an isolated machine or test account. Keep this local patch and its
+   artifacts out of release branches, tags, uploads and update feeds. Retain sanitized evidence.
 
-### Enable it for a platform
+### Evidence required before distribution
 
-After the approval, in one commit:
+Record pass, failure or missing evidence for each desktop target and server architecture.
+A debug walkthrough and a packaging test cover different steps. Repeat the following checks
+with the packaged candidate.
 
-1. In `tools/release_targets.py`, add `octoscode` to the features of that platform only. It is not a
-   part of `COPILOT`: write it beside it.
-2. In `tools/test_release_targets.py`, take `octoscode` out of `CHANGES` into a set of its own, and
-   name the approved platforms there. Keep the exact list for each platform, the check that every
-   feature is known, and the refusals for all other platforms and for every other mix of features.
-   Do not delete an assertion to make the tests pass.
-3. In both languages, update the help page, the README and the changelog, which say that no release has it.
-4. Run `cargo xtask package` for each platform. The packager asks the finished program for its
-   features (`--build-features`) and refuses it unless they are exactly the declared ones.
+- [ ] Verify CI on the actual integration commit against `upstream/main`. Record both hashes.
+- [ ] In English and Chinese, use disposable Linux ARM64 and x86-64 accounts to find, install,
+      open, close, recheck, remove and reinstall. Record emulation separately from native hardware.
+- [ ] Verify the version comparison and the no-update state. Exercise update, interruption,
+      recovery and retry with the earlier-package fixtures in the VM suite. Repeat in the packaged
+      UI where available. Record any unavailable path separately. Never add test releases to the shipping catalog.
+- [ ] Confirm that switching between two accounts on one server keeps commands, files and icons
+      separate. Verify narrow windows, keyboard navigation, copying paths and opening the selected folder.
+- [ ] Check that scripts wait for **Enter**. Test cancellation, disconnection, reconnection and
+      quitting before and during operations. Verify retained data and shared Octos after removal.
+- [ ] Compare discovery and installation for Docker, Nginx, pgAdmin, Git and htop against the
+      feature-off build on disposable systems. Check permissions as well as buttons.
+- [ ] Where Copilot ships, verify its read-only permissions and key isolation. Elsewhere verify
+      that enabling Octoscode leaves Copilot off.
+- [ ] Record whether a real provider conversation was tested. State the limit in the release notes
+      if it was skipped. Exclude credentials and private paths from evidence.
+
+### Distribution decision
+
+Keep a target disabled until its evidence has been reviewed and distribution explicitly approved.
+If approved, apply the reviewed feature list for that target in `tools/release_targets.py` and
+its exact allowlist in `tools/test_release_targets.py`. Track Octoscode separately from Copilot
+write features. Retain the inventory and negative tests, including rejection on unapproved targets.
+Update both languages of the help and README, the changelog and the release status. Run the release
+checks and package again from the approved commit on each native host. Verify the final binaries
+with `--build-features` and repeat affected checks if anything changed. Publish only through the
+normal release process.
 
 ### Take it back
 
