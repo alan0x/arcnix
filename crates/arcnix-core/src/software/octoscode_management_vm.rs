@@ -89,6 +89,49 @@ fn known(found: &Found) -> Option<Interrupted> {
     }
 }
 
+/// Starts the program for real once the script has copied it, as from another terminal. Nothing is
+/// changed then, and the program goes on; it is ended here.
+fn started_during_the_backup(
+    server: &Server,
+    component: Component,
+    script: &str,
+    start: &str,
+) -> Result<()> {
+    let name = component.name();
+    let start = quote(start);
+    let text = format!(
+        "#!/bin/sh\n/usr/bin/ln \"$@\" || exit\ncase \"$*\" in */change/old/{name}) nohup sh -c {start} > /dev/null 2>&1 < /dev/null 9<&- & sleep 2;; esac\n"
+    );
+    server.exec(&format!(
+        "mkdir -p \"$HOME/stub\" && printf %s {} > \"$HOME/stub/ln\" && chmod 700 \"$HOME/stub/ln\"",
+        quote(&text)
+    ))?;
+    let files = format!(
+        "cd \"$HOME\" && find {} .arcnix ! -type d -printf '%p %s %T@ %i\\n' | sort",
+        component.folder()
+    );
+    let before = server.exec(&files)?;
+    server.start(script, "PATH=\"$HOME/stub:$PATH\"")?;
+    let said = server.until("ENDED\n")?;
+    let running = server.exec(&format!(
+        "pgrep -u \"$(id -u)\" -x {name} > /dev/null && echo yes || echo no"
+    ))?;
+    server.exec(&format!(
+        "rm -f \"$HOME/stub/ln\"; pkill -u \"$(id -u)\" -x {name}; sleep 1"
+    ))?;
+    assert!(
+        said.contains(&format!("{} is running (process ", component.program())),
+        "{said}"
+    );
+    assert!(
+        said.contains("is there as before") && said.contains("status 1\n"),
+        "{said}"
+    );
+    assert_eq!(running, "yes\n", "{said}");
+    assert_eq!(server.exec(&files)?, before, "the very files");
+    Ok(())
+}
+
 /// Runs `test` as an account that has nothing of this yet, and leaves it like that.
 fn with_account(account: &str, test: impl Fn(&Server) -> Result<()>) -> Result<()> {
     if std::env::var("ARCNIX_TEST_OCTOSCODE_DOWNLOAD").as_deref() != Ok("1") {
@@ -209,6 +252,8 @@ fn update(component: Component, account: &str, server: &Server) -> Result<()> {
         let said = said?;
         assert!(said.contains("another account runs "), "{said}");
     }
+    whole(server, from)?;
+    started_during_the_backup(server, component, &script, &start)?;
     whole(server, from)?;
 
     // Ended for good while it downloads. What it started goes on, and still holds the lock.
@@ -349,6 +394,10 @@ fn remove(server: &Server) -> Result<()> {
         "{said}"
     );
     server.exec("pkill -u \"$(id -u)\" -x 'octoscode|octos'; sleep 2")?;
+
+    let start = "OCTOSCODE_NO_AUTO_INSTALL=1 script -qfc \"$HOME/.local/bin/octoscode\" /dev/null";
+    started_during_the_backup(server, Component::Octoscode, &script, start)?;
+    server.exec("pkill -u \"$(id -u)\" -x octos; sleep 2; rmdir \"$HOME/stub\"")?;
 
     // Octos too, with its record: by content, time and inode.
     let rest = "cd \"$HOME\" && find .octos project .local .arcnix ! -name 'octoscode*' ! -type d -printf '%p %s %T@ %i\\n' | sort; sha256sum .octos/bin/octos";

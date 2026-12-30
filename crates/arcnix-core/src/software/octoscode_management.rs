@@ -40,6 +40,9 @@
 //!   its contents are known, or how they begin where it was cut off while writing. Anything else is
 //!   somebody's: then nothing is cleared. What is cleared goes file by file, each looked at once
 //!   more, and a folder only when it is empty.
+//! - Nothing that runs is changed. That is asked first of all, after the download, after the backup
+//!   right before each file is moved, and once all are moved. A program that was started meanwhile
+//!   goes on, and everything is put back.
 //! - The copies and the journal go only once the account was seen to be as it was before, or as the
 //!   whole change leaves it. Otherwise all of it stays, and the person is told what differs.
 //! - What the server's files say never becomes part of a script: the journal of a change counts
@@ -362,15 +365,17 @@ copy() {
     rm -f "${change:?}/copy"
     return "$copied"
 }
-# Whether nothing runs these programs. A program goes on with the files it was started from, so one
-# that runs now would be of another version than the rest.
+# Whether nothing runs these programs, by the files in the folders $@. A program goes on with the
+# files it was started from, so one that runs now would be of another version than the rest.
 check_idle() {
     [ -e /proc/self/exe ] || fail "this system does not say which programs are running"
     for process in /proc/[0-9]*; do
-        for name in {all}; do
-            if [ "$process/exe" -ef "$app/$name" ]; then
-                fail "$app/$name is running (process ${process##*/}). End it first, then run this again"
-            fi
+        for program in {all}; do
+            for folder in "$@"; do
+                if [ "$process/exe" -ef "$folder/$program" ]; then
+                    fail "$app/$program is running (process ${process##*/}). End it first, then run this again"
+                fi
+            done
         done
     done
     # Of other accounts' processes only the command is told.
@@ -698,7 +703,7 @@ check() {
     for name in {added}; do
         nothing "$app/$name" || fail "$app/$name is already there. It is unchanged"
     done
-    check_idle
+    check_idle "$app"
 }
 check
 {download}size={space}
@@ -744,7 +749,13 @@ check_moved() {
         [ "$app/$name" -ef "$change/new/$name" ] && is_new "$app/$name" "$name" || fail "$app/$name was changed meanwhile"
     done
 }
-for name in $old; do take_out "$app/$name" "$change/out/$name" "$change/seen/$name" is_old "$name"; done
+# The copies took a while, and anyone could start a program meanwhile. So this is asked again before
+# each file goes, and once more when all are gone: by their second names, since those stay.
+for name in $old; do
+    check_idle "$app" "$change/seen"
+    take_out "$app/$name" "$change/out/$name" "$change/seen/$name" is_old "$name"
+done
+check_idle "$change/seen"
 {place}settle "$app"
 check_moved
 note in-place || fail "$journal cannot be written"
@@ -781,7 +792,7 @@ const RECOVERY: &str = r#"
 step=$(sed -n 's/^  "step": "\([a-z-]*\)"$/\1/p' "$journal")
 case $step in
     prepared | committed) ;;
-    backed-up | in-place) check_idle ;;
+    backed-up | in-place) check_idle "$app" ;;
     *) fail "$journal is not what you read about. Choose Look again in Arcnix" ;;
 esac
 trap '' HUP INT PIPE TERM
@@ -3053,6 +3064,78 @@ fi"#,
         }
     }
 
+    /// So whichever of the files it runs from, and whenever it starts, up to the last one that is
+    /// moved. All is as it was then, the program goes on, and the same script works once it ended.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_starts_meanwhile_stops_the_change() {
+        // Once this was the last thing a tool was called with, this one starts.
+        let cases: &[(Component, bool, &str, &str)] = &[
+            (Component::Octos, false, "/change/old/clock", "octos"),
+            (Component::Octos, false, "/change/old/gone", "gone"),
+            (Component::Octos, false, "/change/old.json", "clock"),
+            (Component::Octos, false, "/transaction.json", "octos"),
+            (Component::Octos, false, "/change/out/octos", "octos"),
+            (Component::Octos, false, "/change/out/octos", "clock"),
+            (Component::Octos, false, "/change/out/clock", "octos"),
+            (Component::Octos, false, "/change/out/gone", "gone"),
+            (Component::Octoscode, false, "/change/old.json", "octoscode"),
+            (
+                Component::Octoscode,
+                false,
+                "/change/out/octoscode",
+                "octoscode",
+            ),
+            (Component::Octoscode, true, "/change/old.json", "octoscode"),
+            (Component::Octoscode, true, "/transaction.json", "octoscode"),
+            (
+                Component::Octoscode,
+                true,
+                "/change/out/octoscode",
+                "octoscode",
+            ),
+        ];
+        std::thread::scope(|scope| {
+            for (component, removal, when, program) in cases {
+                scope.spawn(move || {
+                    let bench = Bench::new(*component);
+                    let before = bench.tree();
+                    let change = if *removal {
+                        bench.removal()
+                    } else {
+                        Change::Update(bench.update)
+                    };
+                    let seen = bench.store(&format!("change/seen/{program}"));
+                    let inode = |path: &std::path::Path| {
+                        use std::os::unix::fs::MetadataExt;
+                        std::fs::metadata(path).unwrap().ino()
+                    };
+                    let file = bench.home.join(bench.program(program));
+                    let was = inode(&file);
+                    bench.tools(&format!(
+                        "case \"$*\" in *'{when}') if [ -f \"$HOME/{seen}\" ] && [ ! -d \"$BENCH/proc/77\" ]; then /bin/mkdir \"$BENCH/proc/77\"; /bin/ln \"$HOME/{seen}\" \"$BENCH/proc/77/exe\"; fi;; esac"
+                    ));
+                    let (code, said) = bench.run(&change.script());
+                    let why = format!("{when} {program}: {said}");
+                    let process = bench.root.path().join("proc/77/exe");
+                    assert_eq!(inode(&process), was, "{why}");
+                    assert_eq!(code, Some(1), "{why}");
+                    let running = format!("{program} is running (process 77)");
+                    assert!(said.contains(&running), "{why}");
+                    assert!(said.contains("is there as before"), "{why}");
+                    assert_eq!(bench.tree(), before, "{why}");
+                    assert_eq!(inode(&file), was, "the very file: {why}");
+
+                    bench.tools("");
+                    std::fs::remove_dir_all(process.parent().unwrap()).unwrap();
+                    let (code, said) = bench.run(&change.script());
+                    assert_eq!(code, Some(0), "{said}");
+                    assert!(bench.is_changed(change, &before), "{said}");
+                });
+            }
+        });
+    }
+
     // Additional sign-off checks. Each test uses a disposable home directory.
     #[cfg(unix)]
     fn signoff_unexpected_file(step: &str, relative: &str) {
@@ -3100,6 +3183,51 @@ fi"#,
     #[test]
     fn m3_signoff_normal_unknown_file_control() {
         signoff_unexpected_file("committed", "change/old/notes.txt");
+    }
+
+    // A second tab starts the program during backup. The bench's proc/77/exe
+    // stands for a running process just as in the existing running-program tests.
+    #[cfg(unix)]
+    fn signoff_busy_during_backup(component: Component) {
+        let b = Bench::new(component);
+        let change = match component {
+            Component::Octos => Change::Update(b.update),
+            Component::Octoscode => b.removal(),
+        };
+        let before = b.tree();
+        b.tools(&format!(
+            r#"case "$*" in *"/change/old/{}")
+    mkdir "$BENCH/proc/77" && ln "$HOME/{}" "$BENCH/proc/77/exe"
+    ;;
+esac"#,
+            component.name(),
+            component.program()
+        ));
+        let (code, said) = b.run(&change.script());
+        let active = b.root.path().join("proc/77/exe");
+        assert!(active.is_file(), "fixture did not start");
+        assert_ne!(
+            code,
+            Some(0),
+            "operation completed with a running program: {said}"
+        );
+        for (name, _) in b.update.from.release.files {
+            let path = b.program(name);
+            assert_eq!(b.read(&path), before[&format!("./{path}")]);
+        }
+        assert_eq!(b.read(&b.record()), before[&format!("./{}", b.record())]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn m3_signoff_octos_starts_during_backup() {
+        signoff_busy_during_backup(Component::Octos);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn m3_signoff_octoscode_starts_during_backup() {
+        signoff_busy_during_backup(Component::Octoscode);
     }
 
     #[cfg(unix)]
