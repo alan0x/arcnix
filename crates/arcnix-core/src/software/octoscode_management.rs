@@ -514,7 +514,7 @@ faults_done() {
 # While nothing was moved yet: what there are copies of already is still in its place, whatever became
 # of it. Only then are the copies not needed.
 faults_unchanged() {
-    folders_fault
+    faults_around
     for name in $old; do
         if kept "/$name" && nothing "$app/$name"; then tell "$app/$name"; fi
         nothing "$change/out/$name" || tell "$change/out/$name"
@@ -682,8 +682,9 @@ case $step in
     *) fail "$journal is not what you read about. Choose Look again in Arcnix" ;;
 esac
 trap '' HUP INT PIPE TERM
-# The journal's first text, if it was cut off right there.
+# The journal's first name, if it was cut off right there.
 draft="$store/.transaction.$install_id"
+[ "$draft" -ef "$journal" ] || draft=''
 at=$step
 # This knows less than the change itself did: anything that differs stops it.
 careful=yes
@@ -2389,6 +2390,52 @@ fi"#,
                 }
             }
         });
+    }
+
+    /// Nor does it clear away what someone put into its folder before anything was moved.
+    #[cfg(unix)]
+    #[test]
+    fn a_recovery_before_the_change_keeps_what_it_does_not_know() {
+        for component in Component::ALL {
+            let bench = Bench::new(component);
+            let before = bench.tree();
+            let change = Change::Update(bench.update);
+            review_pause(&bench, change, "prepared");
+            // The journal's first name goes with the first recovery, and says nothing of its own.
+            let state = || {
+                let mut tree = bench.tree();
+                tree.retain(|path, _| !path.contains("/.transaction."));
+                tree
+            };
+            for path in ["change/mine", "change/new/mine", "change/old/.mine"] {
+                let path = bench.store(path);
+                let paused = state();
+                bench.put(&path, "mine");
+                let (code, said) = bench.recover(change);
+                assert!(code == Some(1) && said.contains(&path), "{said}");
+                assert_eq!(bench.read(&path), "mine");
+                std::fs::remove_file(bench.home.join(&path)).unwrap();
+                for folder in ["change/new", "change/old", "change"] {
+                    let folder = bench.store(folder);
+                    if !paused.contains_key(&format!("./{folder}")) {
+                        std::fs::remove_dir(bench.home.join(folder)).ok();
+                    }
+                }
+                assert_eq!(state(), paused);
+            }
+            // What has that name and is another file is not the journal.
+            let (_, id) = bench.shell(&format!(
+                "sed -n 's/^  \"install_id\": \"\\(.*\\)\",$/\\1/p' \"$HOME/{}\"",
+                bench.store("transaction.json")
+            ));
+            let other = bench.store(&format!(".transaction.{}", id.trim()));
+            bench.put(&other, "mine");
+            let (code, said) = bench.recover(change);
+            assert_eq!(code, Some(0), "{said}");
+            assert_eq!(bench.read(&other), "mine");
+            std::fs::remove_file(bench.home.join(&other)).unwrap();
+            assert_eq!(bench.tree(), before);
+        }
     }
 
     /// A file that is gone comes back from any copy that is left of it, and only from a whole one.

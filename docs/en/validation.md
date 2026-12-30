@@ -15,6 +15,18 @@ Checked with automated tests on macOS ARM64, and against the disposable Ubuntu 2
 - **From the dialog.** The same test that installs through the dialog on the real server now removes through it: checked, ticked, typed, started, and gone once a search said so.
 - **The pages.** The update, recovery and removal dialogs and App Center's page in each state were drawn in a browser with the app's own styles, in English and Chinese, at widths from 480 to 1000 pixels.
 
+**After the independent review of M3.** It found four ways to lose or change the wrong files. Its seven tests failed before the fixes and pass now, with their assertions as they were (`m3_review_*`). Beside them:
+
+- **A folder that became a link:** each folder on the way to the programs and the records, for both programs and the removal, before the script, right before the first move, and before a recovery at three steps. Nothing is touched, and both copies stay.
+- **Files written into meanwhile:** 14 combinations of moment and file for an Octos of several files, its record too, and edits to each new file before a recovery. The change ends, what was written stays, and the copies of the version before are whole.
+- **A recovery with something different:** each file and record at three steps, for both programs and the removal, is changed in turn. The recovery changes nothing, twice, and goes through once the file is as it was. A missing file comes back from any one copy that is left. Unknown files in the work folder stay, also before anything was moved.
+- **Scripts of another tab:** updates, removals and recoveries that were reviewed for another installation, or another change, of the same version do nothing, at each of the four steps. In the dialog, the review ends when the installation or the change is another one.
+- **On the real server,** new in the same three tests: a recovery of an earlier change, a changed backup, `~/.local/bin` as a link, and a removal script after Arcnix installed the same version again. All were refused, and nothing was different after.
+- **Taking a check out** of the script again made a test fail for nine of eleven checks. The other two compare a file's contents before and after the same move, and each covers for the other; without either, tests fail.
+- **Results:** 1021 tests of `arcnix-core` pass, and 408 of the desktop without features, 410 with `octoscode`, 415 with the three released Copilot features and 417 with all four. Clippy, the formatting, the release configuration's 8 tests and the builds of all four pass, and so do the 9 tests on the server.
+
+**What stays open:** someone who writes into a file in the instant between the last comparison and the clearing of the copies is not noticed. A person, or a program of the same account, can always change the records and the journal by hand; that is noticed as a difference, and is no protection against that account.
+
 **No account has an update today:** the versions Arcnix installs are the newest it has, and the publisher's newest stable ones on this date. Not checked: a power loss, an NFS home folder, an x86-64 server, and the native window.
 
 ## Octoscode on the desktop, M2 (2026-12-29)
