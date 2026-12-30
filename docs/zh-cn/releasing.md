@@ -95,6 +95,11 @@ in the background. Clicking the icon shows the release notes and progress.
 Once ready, choose **Restart and install** to confirm, or **Later** to defer.
 Automatic download and unattended installation have separate preferences.
 
+在 Windows x64 上，可在**设置 → 软件更新 → 更新下载并发数**中选择 1–20 路并发，
+默认 5 路，从下次手动或自动下载起生效。选择 1 时使用单连接下载。
+服务器忽略或拒绝分段请求时，Arcnix 会自动改用单连接下载完整更新包。
+安装前仍会核对整个文件的大小和 SHA-256 摘要。
+
 Verified files are staged beside the configuration under `updates`. A trusted
 copy of the current program validates the plan and acknowledges readiness before
 the current process exits. Installation requires no SSH connection, no pending transfers or tasks, and no unsaved editor work.
@@ -175,26 +180,32 @@ formatting settings. Compilation, Clippy and tests use **Rust 1.100.0**.
 Arcnix distributes new versions through GitHub Releases. All workspace crates
 set `publish = false` in their Cargo manifests.
 
-## Copilot 候选版本
+## 正式版本验收记录
 
-本次准备发布 `0.8.0`。[验证记录](validation.md)列出了 `0.8.0-rc.1` 的验收结果和隔离测试的覆盖范围。剩余的钥匙串检查需使用打包后的应用完成。
+正式标签对应的包及核验结果见 [v0.8.0 安装包核验记录](releases/0.8.0.md)。
+
+每个标签在发布 PR 中单独保留验收记录。复制下方适用的检查项，逐项记录标签、源提交、平台、安装包校验值、测试人、日期及结果依据。注明未执行或无法执行的项目。正式安装包需要单独验收。
+
+新发布的 `release-manifest.json` 为每个包提供 `features` 数组，列出打包矩阵中启用的 Arcnix 特性名称。空数组表示未选择可选特性。旧清单缺少该字段时，可查阅对应标签下的 `tools/release_targets.py`（如有）。合并官网同步 PR 前，对照实际构建核对中英文说明中的平台和操作范围。已合并的 PR 标题可能包含正式包未启用的实验功能。
+
+## Copilot 0.8.0 验收清单
+
+当时的候选版本为 `0.8.0-rc.1`。下方列出升级和安装包的验收方法，未勾选的条目表示本文档没有记录结果。
 
 ### 打 tag 之前
 
-- [x] 工作区、内部依赖、锁文件及更新日志已使用 `0.8.0`。
-- [x] 准备分支已通过 `cargo xtask release-check v0.8.0` 检查（需要 Python 3.11 或更高版本）。
-- [ ] 发布日期确定后，在 `CHANGELOG.md` 中填写日期。
-- [ ] Owner 已将剩余的 #277、#268、#269、#276、#267 和版本更新合入 `main`。最终提交的 CI 已通过，包括“Copilot release build (Apple silicon)”。
-- [ ] 在选定的正式发布提交上再次运行 `cargo xtask release-check v0.8.0`。
+- [ ] 到 #275 为止的 Copilot 系列 PR、#273 和发布准备均已通过合并提交进入 `main`，且那里的 CI 通过，包括“Copilot release build (Apple silicon)”。
+- [x] 工作区、内部依赖、锁文件及更新日志已使用 `0.8.0-rc.1`。
+- [x] `python3 tools/check_release.py v0.8.0-rc.1` 通过（需要 Python 3.11 或更高版本）。
 
-推送 `v0.8.0` 标签将启动全部五个平台的公开发布流程。更新程序只比较主版本号、次版本号和修订号，因此 `0.8.0-rc.1` 用户需手动安装 `0.8.0`。
+`v0.8.0-rc.1` 这样的候选版本要求清单文件中的版本号与之完全一致，正式版本需要再次改为 `0.8.0`。该 tag 会构建全部五个平台，并以任何人都能下载的预发布版本发布。Arcnix 不会将预发布版本作为更新提供，网站也不会更改。运行候选版本的用户**不会**收到同一版本号的正式版更新提示，需要手动安装。
 
 ### 从 0.7.4 升级
 
 请使用独立的 macOS 测试账号或测试机，准备测试服务器和测试 API 密钥。发布版本会忽略 `ARCNIX_KEYCHAIN_SCOPE`，即使指定独立配置文件也会使用同一组钥匙串条目。
 
 - [ ] 在 0.7.4 中保存一台使用密码的服务器、一台使用私钥口令的服务器和一个 DeepSeek 密钥。确认连接和提问可用。保留一份配置文件副本。
-- [ ] 用待验收的安装包替换应用。服务器、分组和设置都在。
+- [ ] 用候选版本替换应用。服务器、分组和设置都在。
 - [ ] macOS 对每个已保存的密码或密钥询问一次。选择**始终允许**后，无需重新输入即可连接和提问，重新启动 Arcnix 后也是如此。
 - [ ] 选择**拒绝**后，Arcnix 会说明无法读取密钥。不会丢失任何内容，也不会发送任何内容。
 - [ ] 下载运行时后，Copilot 直接使用已保存的密钥，不再要求输入。

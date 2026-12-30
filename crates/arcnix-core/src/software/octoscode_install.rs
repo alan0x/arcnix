@@ -58,7 +58,7 @@ pub(super) fn package(component: Component, machine: &str) -> Option<&'static Re
 pub struct Requirements {
     pub glibc: (u32, u32),
     /// Free space, in KiB.
-    pub(super) space: u32,
+    pub space_kib: u32,
     /// The programs it calls that a server may lack, other than curl or wget.
     pub tools: &'static [&'static str],
 }
@@ -68,7 +68,7 @@ impl Requirements {
     pub(super) fn new(octoscode: bool, octos: bool) -> Self {
         Self {
             glibc: if octos { OCTOS_GLIBC } else { OCTOSCODE_GLIBC },
-            space: match (octoscode, octos) {
+            space_kib: match (octoscode, octos) {
                 (true, true) => OCTOSCODE_SPACE + OCTOS_SPACE,
                 (true, false) => OCTOSCODE_SPACE,
                 _ => OCTOS_SPACE,
@@ -79,11 +79,6 @@ impl Requirements {
                 _ => &["tar", "gzip"],
             },
         }
-    }
-
-    /// Free space, in MB.
-    pub fn space(self) -> u32 {
-        self.space / 1000
     }
 }
 
@@ -412,9 +407,8 @@ check_free
         needs.tools.join(" ")
     );
     out += &format!(
-        "free=$(df -Pk \"$HOME\" | awk 'NR == 2 {{ print $4 }}')\n[ \"$free\" -ge {} ] || fail \"{} MB of free space is needed\"\n",
-        needs.space,
-        needs.space()
+        "free=$(df -Pk \"$HOME\" | awk 'NR == 2 {{ print $4 }}')\n[ \"$free\" -ge {} ] || fail \"{} KiB of free space is needed\"\n",
+        needs.space_kib, needs.space_kib
     );
     // Each is tried before either is put in place.
     for release in [octos, octoscode].into_iter().flatten() {
@@ -521,6 +515,7 @@ mod tests {
     fn only_what_is_missing_and_what_can_run_here() {
         let new = Some((2, 39));
         let all = found("x86_64", new).installation().unwrap();
+        assert!(all.script.contains(" -ge 700000 ]"));
         assert!(all.octoscode && all.octos);
         let only = |octoscode, octos, glibc| {
             Found {
@@ -531,9 +526,11 @@ mod tests {
             .installation()
         };
         let octoscode = only(None, program(), Some((2, 35))).unwrap();
+        assert!(octoscode.script.contains(" -ge 100000 ]"));
         assert!(octoscode.octoscode && !octoscode.octos);
         assert!(!octoscode.script.contains("octos-bundle"));
         let octos = only(program(), None, new).unwrap();
+        assert!(octos.script.contains(" -ge 600000 ]"));
         assert!(!octos.octoscode && octos.octos);
         assert!(!octos.script.contains("octoscode-aarch64"));
 
@@ -1114,9 +1111,9 @@ mod tests {
         let new = Some((2, 39));
         for (octoscode, octos, glibc, tools, space) in [
             // Both are unpacked before either is put in place.
-            (true, true, (2, 38), &["tar", "gzip", "xz"][..], 700),
-            (true, false, (2, 35), &["tar", "xz"], 100),
-            (false, true, (2, 38), &["tar", "gzip"], 600),
+            (true, true, (2, 38), &["tar", "gzip", "xz"][..], 700_000),
+            (true, false, (2, 35), &["tar", "xz"], 100_000),
+            (false, true, (2, 38), &["tar", "gzip"], 600_000),
         ] {
             let found = |glibc| Found {
                 octoscode: (!octoscode).then(program).flatten(),
@@ -1125,17 +1122,17 @@ mod tests {
             };
             let needs = found(new).requirements().unwrap();
             assert_eq!((needs.glibc, needs.tools), (glibc, tools));
-            assert_eq!(needs.space(), space);
+            assert_eq!(needs.space_kib, space);
             assert!(found(Some(glibc)).installation().is_ok());
             let older = Some((glibc.0, glibc.1 - 1));
             assert_eq!(found(older).installation(), Err(Refusal::Glibc));
 
             let bench = Bench::new();
-            bench.space(needs.space() * 1000 - 1);
+            bench.space(needs.space_kib - 1);
             let (code, said) = bench.install_missing(found(new));
-            let space = format!("{} MB of free space is needed", needs.space());
+            let space = format!("{} KiB of free space is needed", needs.space_kib);
             assert!(code == Some(1) && said.contains(&space), "{said}");
-            bench.space(needs.space() * 1000);
+            bench.space(needs.space_kib);
             let script = found(new).installation().unwrap().script;
             assert!(script.contains(&format!("for tool in {}; do", tools.join(" "))));
             let (code, said) = bench.install_missing(found(new));

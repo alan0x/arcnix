@@ -29,7 +29,7 @@ cargo run --locked -p arcnix --features octoscode
 | 更旧的 Linux，或使用 musl 的系统（如 Alpine） | 自行安装后支持 | 不支持 |
 | macOS | 已实现，尚待 macOS 服务器实机验证 | 不支持 |
 
-同时安装两个程序需要 700 MB 可用空间，以及 `curl` 或 `wget`、`tar`、`gzip`、`xz` 和 `sha256sum`。服务器会从 GitHub 下载最多 110 MB。服务器必须允许使用终端，安装目录和主目录必须位于同一文件系统。
+同时安装两个程序需要 700,000 KiB 可用空间，以及 `curl` 或 `wget`、`tar`、`gzip`、`xz` 和 `sha256sum`。服务器会从 GitHub 下载最多 110 MB。服务器必须允许使用终端，安装目录和主目录必须位于同一文件系统。
 
 ## 安装
 

@@ -1111,7 +1111,7 @@ fn detail(ui: Ui) -> impl Widget {
                         each(state.map(|s| {
                             s.docker.logs.as_ref().map(|v| {
                                 let loading = v.reply == 0 && s.docker.pending.is_some();
-                                (v.reply, loading, s.docker.log_filter.clone(), s.config.settings.language as u8)
+                                (v.reply, loading, s.docker.log_filter.clone(), s.config.settings.resolved_language() as u8)
                             }).into_iter().collect::<Vec<_>>()
                         }))
                         .key(Clone::clone)

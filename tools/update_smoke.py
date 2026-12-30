@@ -28,6 +28,7 @@ class ReleaseServer:
         self.current = current
         self.setup = None
         self.mode = 'good'
+        self.requests = []
         self.stopped = threading.Event()
         owner = self
         class Handler(BaseHTTPRequestHandler):
@@ -63,10 +64,20 @@ class ReleaseServer:
                         self.send_response(200); self.send_header('Content-Length', str(len(owner.setup))); self.end_headers()
                         self.wfile.write(owner.setup)
                     else:
-                        self.send_response(200); self.send_header('Content-Length', str(len(owner.payload))); self.end_headers()
-                        self.wfile.write(owner.payload[:1024]); self.wfile.flush()
+                        data = owner.payload
+                        requested = self.headers.get('Range')
+                        owner.requests.append(requested)
+                        if requested:
+                            start, end = map(int, requested.removeprefix('bytes=').split('-'))
+                            self.send_response(206)
+                            self.send_header('Content-Range', f'bytes {start}-{end}/{len(data)}')
+                            data = data[start:end+1]
+                        else:
+                            self.send_response(200)
+                        self.send_header('Content-Length', str(len(data))); self.end_headers()
+                        self.wfile.write(data[:1024]); self.wfile.flush()
                         if owner.mode == 'stalled': owner.stopped.wait(40)
-                        self.wfile.write(owner.payload[1024:])
+                        self.wfile.write(data[1024:])
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError): pass
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         self.base = f'http://127.0.0.1:{self.server.server_port}'
@@ -198,6 +209,19 @@ def main():
                 owned_processes(app.out, True)
             with desktop('checks') as app:
                 panel=settings(app)
+                concurrency = panel.locator('.setting-parallel-downloads-per-update')
+                expect(concurrency).to_have_text('5')
+                concurrency.click()
+                expect(app.page.get_by_role('option')).to_have_count(20)
+                app.page.get_by_role('option', name='20', exact=True).click()
+                eventually(lambda: json.loads(app.config.read_text(encoding='utf-8'))['config']['settings']['updates'].get('download_concurrency') == 20)
+                app.page.get_by_role('button', name='Restore update defaults', exact=True).click()
+                expect(concurrency).to_have_text('5')
+                panel.get_by_role('checkbox', name='Check for updates automatically', exact=True).uncheck()
+                panel.get_by_role('checkbox', name='Download verified updates automatically', exact=True).uncheck()
+                concurrency.click()
+                app.page.get_by_role('option', name='1', exact=True).click()
+                expect(concurrency).to_have_text('1')
                 server.mode='none'; check(panel); expect(panel.locator('.update-status')).to_have_text('No published release is available yet')
                 server.mode='current'; check(panel); expect(panel.locator('.update-status')).to_have_text('You are using the latest stable version')
                 expect(app.page.locator('.rail-update')).to_have_count(0)
@@ -208,11 +232,17 @@ def main():
                 expect(dialog.get_by_role('button', name='Open releases', exact=True)).to_be_visible()
                 expect(dialog.get_by_role('button', name='Restart and install', exact=True)).to_have_count(0)
                 dialog.get_by_role('button', name='Close dialog', exact=True).click()
+                server.requests.clear()
                 server.mode='corrupt'; check(panel); expect(panel.get_by_role('button',name='Download update',exact=True)).to_be_enabled()
                 panel.get_by_role('button',name='Download update',exact=True).click(); expect(panel.locator('.update-error')).to_contain_text('checksum mismatch')
+                assert server.requests == [None]
+                server.requests.clear()
+                concurrency.click()
+                app.page.get_by_role('option', name='3', exact=True).click()
                 assert sha(app.binary)==original and not (app.out/'updates/ready.json').exists()
                 server.mode='stalled'; check(panel); expect(panel.get_by_role('button',name='Download update',exact=True)).to_be_enabled()
                 panel.get_by_role('button',name='Download update',exact=True).click(); expect(panel.locator('.update-status')).to_contain_text('Downloading')
+                eventually(lambda: len(server.requests) == 3 and all(server.requests))
                 def compact(container, label):
                     button = container.get_by_role('button', name=label, exact=True)
                     return button.bounding_box()['width'] + 20 < container.locator('.update-progress').bounding_box()['width']
@@ -271,12 +301,14 @@ def main():
                     subprocess.run(['icacls', str(install_dir), '/remove:d', f'*{sid}'], check=True, capture_output=True)
             checks.append('A real write denial selects the verified setup, waits for confirmation, and reopens the updated or original executable after setup succeeds or is cancelled')
             server.setup = None
+            server.requests.clear()
             with desktop('confirmation', defaults=True) as app:
                 page = app.page
                 rail = page.locator('.rail-bottom')
                 icon = rail.get_by_role('button', name='有可用更新', exact=True)
                 expect(icon).to_be_visible(timeout=25000)
                 eventually(lambda: (app.out/'updates/ready.json').is_file(), timeout=20)
+                assert len(server.requests) == 5 and all(server.requests)
                 page.wait_for_timeout(31000)
                 assert app.process.poll() is None and sha(app.binary) == original
                 expect(page.locator('.update-banner')).not_to_be_visible()

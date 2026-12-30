@@ -1,8 +1,20 @@
-# 阿牛桌面（Arcnix）
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="crates/arcnix/assets/arcnix-dark.svg">
+    <img src="crates/arcnix/assets/arcnix-light.svg" width="128" height="128" alt="阿牛桌面牛头标志">
+  </picture>
+</p>
 
-[English](README.md) · [下载](https://arcnix.org/zh-cn/#downloads) · [快速上手](https://arcnix.org/zh-cn/docs/quick-start/) · [使用文档](https://arcnix.org/zh-cn/docs/)
+<h1 align="center">阿牛桌面（Arcnix）</h1>
 
-**无需安装服务端的 SSH 桌面服务器管理工具。**
+<p align="center">
+  <a href="README.md">English</a> ·
+  <a href="https://arcnix.org/zh-cn/#downloads">下载</a> ·
+  <a href="https://arcnix.org/zh-cn/docs/quick-start/">快速上手</a> ·
+  <a href="https://arcnix.org/zh-cn/docs/">使用文档</a>
+</p>
+
+<p align="center"><strong>无需安装服务端的 SSH 桌面服务器管理工具。</strong></p>
 
 阿牛桌面将所有管理界面和逻辑运行在你自己的电脑上，完全通过现有的 SSH / SFTP 连接操作 Linux 服务器。服务器只要开启标准 SSH 即可使用——**不装 Agent、不搭 Web 面板、不额外开放端口**。
 

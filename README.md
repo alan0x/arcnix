@@ -1,8 +1,20 @@
-# Arcnix
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="crates/arcnix/assets/arcnix-dark.svg">
+    <img src="crates/arcnix/assets/arcnix-light.svg" width="128" height="128" alt="Arcnix bull head logo">
+  </picture>
+</p>
 
-[简体中文](README.zh-CN.md) · [Download](https://arcnix.org/#downloads) · [Quick start](https://arcnix.org/docs/quick-start/) · [Documentation](https://arcnix.org/docs/)
+<h1 align="center">Arcnix</h1>
 
-**An agentless desktop app for managing Linux servers over SSH.**
+<p align="center">
+  <a href="README.zh-CN.md">简体中文</a> ·
+  <a href="https://arcnix.org/#downloads">Download</a> ·
+  <a href="https://arcnix.org/docs/quick-start/">Quick start</a> ·
+  <a href="https://arcnix.org/docs/">Documentation</a>
+</p>
+
+<p align="center"><strong>An agentless desktop app for managing Linux servers over SSH.</strong></p>
 
 Arcnix runs the entire management interface on your computer and operates servers strictly over your existing SSH and SFTP connections. Your server only needs standard SSH—**no server-side agent, no web panel, and no extra open ports**.
 

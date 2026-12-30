@@ -29,7 +29,7 @@ They share no key, conversation, process or approval. Arcnix does not supervise 
 | Older Linux, or musl such as Alpine | Yes, if you installed it yourself | No |
 | macOS | Implemented, awaiting verification on a macOS server | No |
 
-Installing both programs requires 700 MB of free space, `curl` or `wget`, `tar`, `gzip`, `xz` and `sha256sum`. The server downloads up to 110 MB from GitHub. It must allow a terminal, and the installation folders must be on the same file system as your home folder.
+Installing both programs requires 700,000 KiB of free space, `curl` or `wget`, `tar`, `gzip`, `xz` and `sha256sum`. The server downloads up to 110 MB from GitHub. It must allow a terminal, and the installation folders must be on the same file system as your home folder.
 
 ## Install it
 

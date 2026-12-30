@@ -171,6 +171,8 @@ struct Shared<H> {
     /// News of commands. The person approved each, so there are few.
     runs: Mutex<Vec<RunNews>>,
     room: Condvar,
+    #[cfg(test)]
+    waiting_for_room: AtomicUsize,
     /// Whether a wakeup is on its way: one is enough however many results wait.
     signalled: AtomicBool,
     waker: Mutex<Option<Waker>>,
@@ -203,11 +205,15 @@ impl<H> Shared<H> {
             if done.ticket.cancel.load(Ordering::Acquire) {
                 return false;
             }
+            #[cfg(test)]
+            self.waiting_for_room.fetch_add(1, Ordering::SeqCst);
             ready = self
                 .room
                 .wait_timeout(ready, RECHECK)
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
+            #[cfg(test)]
+            self.waiting_for_room.fetch_sub(1, Ordering::SeqCst);
         }
         ready.push_back(done);
         drop(ready);
@@ -236,6 +242,8 @@ impl<H: ToolHost> Pool<H> {
                 ready: Mutex::new(VecDeque::new()),
                 runs: Mutex::new(Vec::new()),
                 room: Condvar::new(),
+                #[cfg(test)]
+                waiting_for_room: AtomicUsize::new(0),
                 signalled: AtomicBool::new(false),
                 waker: Mutex::new(None),
             }),
@@ -651,7 +659,7 @@ pub(crate) mod tests {
         pool.submit(unwanted.clone()).unwrap();
         pool.submit(ticket("4", identity("a", 1), later())).unwrap();
         unwanted.cancel.store(true, Ordering::Release);
-        thread::sleep(Duration::from_millis(30));
+        until("the queued read expires", || Instant::now() >= soon);
         gate.release("a");
         assert_eq!(ids(&pool, 2), ["1", "4"]);
         until("the lane ends", || pool.threads() == 0);
@@ -822,6 +830,7 @@ pub(crate) mod tests {
     #[test]
     fn results_stay_bounded_until_taken() {
         let (pool, _gate) = pool();
+        let waiting = || pool.shared.waiting_for_room.load(Ordering::SeqCst) == 1;
         let wakeups = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&wakeups);
         pool.set_waker(move || {
@@ -836,8 +845,7 @@ pub(crate) mod tests {
             pool.submit(read).unwrap();
             assert!(pool.ready() <= COMPLETIONS);
         }
-        until("the pool is full", || pool.ready() == COMPLETIONS);
-        thread::sleep(Duration::from_millis(20));
+        until("the first result beyond capacity waits for room", waiting);
         assert_eq!(pool.ready(), COMPLETIONS, "never more than it holds");
         assert_eq!(pool.pending(), 3, "the rest wait for room");
         assert_eq!(wakeups.load(Ordering::SeqCst), 1);
@@ -853,12 +861,14 @@ pub(crate) mod tests {
         assert_eq!(pool.ready(), COMPLETIONS - 1);
         pool.submit(ticket("last", identity("a", 1), later()))
             .unwrap();
-        until("the pool is full again", || pool.ready() == COMPLETIONS);
+        until("the pool is full again", || {
+            pool.ready() == COMPLETIONS && pool.pending() == 0
+        });
 
         // A reader waiting for room gives up once its result is no longer wanted.
         let unwanted = ticket("unwanted", identity("a", 1), later());
         pool.submit(unwanted.clone()).unwrap();
-        thread::sleep(Duration::from_millis(20));
+        until("the unwanted result waits for room", waiting);
         assert_eq!(pool.pending(), 1, "waiting for room");
         unwanted.cancel.store(true, Ordering::Release);
         until("it gives up", || pool.threads() == 0);

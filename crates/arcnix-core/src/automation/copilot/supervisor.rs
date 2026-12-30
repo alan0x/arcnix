@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::connection::{Connection, Event};
-use super::conversations::Index;
+use super::conversations::{Index, Refused};
 use super::executor::ToolHost;
 use super::host::{Command, ConversationView, Destination, Done, Handover, Host, Refusal};
 use super::journal::{Journal, Log};
@@ -368,11 +368,16 @@ impl<H: ToolHost, S: Starter, K: KeyStore> Supervisor<H, S, K> {
     /// tick, so what periodic work changed (an expired card, a saved server change, a restart)
     /// reaches the panel without waiting for another input.
     pub fn views_changed(&mut self) -> Option<Vec<(String, ConversationView)>> {
-        let mut views = self.views();
-        views.sort_by(|a, b| a.0.cmp(&b.0));
-        if self.shown.as_ref() == Some(&views) {
-            return None;
-        }
+        let views = if let Some(host) = &self.host {
+            host.snapshot_views(self.shown.as_deref_mut())?
+        } else {
+            let mut views = self.views();
+            views.sort_by(|a, b| a.0.cmp(&b.0));
+            if self.shown.as_ref() == Some(&views) {
+                return None;
+            }
+            views
+        };
         self.shown = Some(views.clone());
         Some(views)
     }
@@ -584,6 +589,10 @@ impl<H: ToolHost, S: Starter, K: KeyStore> Supervisor<H, S, K> {
             }
             return self.start().is_ok();
         };
+        if host.index_requires_reload() {
+            self.terminate(Refused::ReloadRequired.message());
+            return true;
+        }
         if host.worker().closed().is_some() {
             self.terminate("The copilot stopped. Restart it to continue.");
             return true;
@@ -1015,6 +1024,24 @@ mod tests {
             context: None,
             attachments: Vec::new(),
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_lost_index_stops_the_runtime_and_allows_the_panel_to_restart_it() {
+        let (mut supervisor, _, _, _, _root) = running();
+        crate::config::store::BEFORE_DIRECTORY_SYNC.set(Some(|parent| {
+            std::fs::remove_file(parent.join(super::super::conversations::FILE)).unwrap();
+        }));
+        assert!(supervisor.handle(send(&supervisor, None)).is_err());
+        assert!(supervisor.check());
+        let State::Down(reason) = supervisor.state() else {
+            panic!("expected Restart")
+        };
+        assert_eq!(reason, Refused::ReloadRequired.message());
+        supervisor.restart(&reason).unwrap();
+        assert_eq!(supervisor.state(), State::Running);
+        assert!(supervisor.handle(send(&supervisor, None)).is_ok());
     }
 
     fn envelope(

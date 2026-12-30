@@ -179,7 +179,7 @@ impl State {
         message: &str,
     ) -> Vec<String> {
         let serial = self.reserve_request();
-        let mut language = self.config.settings.language;
+        let mut language = self.config.settings.resolved_language();
         let mut session = match target {
             Target::Active => {
                 language = i18n::workspace_language(self);
@@ -288,7 +288,7 @@ impl State {
             *fields.dialog = None;
             fields.dialog_error.clear();
         }
-        fields.advance_epoch(epoch, self.config.settings.language);
+        fields.advance_epoch(epoch, self.config.settings.resolved_language());
         fields.finish_disconnect();
 
         // Disconnect advances the worker generation and resets the terminal

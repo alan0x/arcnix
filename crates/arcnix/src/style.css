@@ -576,9 +576,32 @@ input.sapid-text-field:disabled { color: var(--muted); cursor: default; }
   max-width: calc(var(--desktop-frame-width) - 16px);
   max-height: calc(var(--desktop-frame-height) - 16px);
 }
+.desktop-window-layer :is(.file-context-menu, .file-actions-menu) {
+  --file-menu-width: calc(var(--desktop-work-width, var(--desktop-frame-width)) - 16px);
+  min-width: min(205px, var(--file-menu-width)); max-width: var(--file-menu-width);
+  max-height: calc(var(--desktop-frame-height) - var(--desktop-work-bottom, 0px) - 16px);
+}
 .desktop-canvas .terminal-context-menu { --desktop-menu-min: 248px; }
 .terminal-context-menu:not([data-positioned]) { visibility: hidden; }
+/* Keep file actions aligned without shrinking the hit area or clipping larger fonts. */
+.file-context-menu, :is(.file-context-menu, .file-actions-menu) > .file-menu-group,
+.file-open-submenu { gap: 0; }
 :is(.file-context-menu, .file-actions-menu) > .file-menu-group { flex: none; }
+:is(.file-context-menu, .file-actions-menu, .file-open-submenu) .menu-item {
+  flex: none; min-height: 32px !important; padding-block: 4px !important;
+}
+.file-context-menu[data-compact] .menu-item {
+  min-height: 28px !important; padding-block: 3px !important;
+}
+.file-context-menu[data-scroll-up]::before, .file-context-menu[data-scroll-down]::after {
+  content: ""; position: sticky; z-index: 1; flex: 0 0 8px; pointer-events: none;
+}
+.file-context-menu[data-scroll-up]::before {
+  top: -5px; margin-bottom: -8px; background: linear-gradient(to bottom, #0003, transparent);
+}
+.file-context-menu[data-scroll-down]::after {
+  bottom: -5px; margin-top: -8px; background: linear-gradient(to top, #0003, transparent);
+}
 :is(.file-context-menu, .file-actions-menu) > .file-menu-group + .file-menu-group {
   border-block-start: 1px solid var(--line);
   margin-block-start: 2px;
@@ -647,10 +670,10 @@ input.sapid-text-field:disabled { color: var(--muted); cursor: default; }
   background: #080e2b url("/wallpapers/prism-dark.webp") center / cover no-repeat;
 }
 .wallpaper-valley, .wallpaper-valley-light {
-  background: #807bce url("/wallpapers/valley-light.webp") center / cover no-repeat;
+  background: #ada9c4 url("/wallpapers/valley-light.webp") center 18% / cover no-repeat;
 }
 .desktop-dark .wallpaper-valley, .wallpaper-valley-dark {
-  background: #130a32 url("/wallpapers/valley-dark.webp") center / cover no-repeat;
+  background: #1b2443 url("/wallpapers/valley-dark.webp") center 18% / cover no-repeat;
 }
 .wallpaper-tide, .wallpaper-tide-light {
   background: #dca15b url("/wallpapers/tide-light.webp") center / cover no-repeat;
@@ -659,10 +682,10 @@ input.sapid-text-field:disabled { color: var(--muted); cursor: default; }
   background: #2d1508 url("/wallpapers/tide-dark.webp") center / cover no-repeat;
 }
 .wallpaper-clay, .wallpaper-clay-light {
-  background: #f5e5d3 url("/wallpapers/clay-light.webp") center / cover no-repeat;
+  background: #f5e5d7 url("/wallpapers/clay-light.webp") center / cover no-repeat;
 }
 .desktop-dark .wallpaper-clay, .wallpaper-clay-dark {
-  background: #241b26 url("/wallpapers/clay-dark.webp") center / cover no-repeat;
+  background: #151b25 url("/wallpapers/clay-dark.webp") center / cover no-repeat;
 }
 .wallpaper-meadow, .wallpaper-meadow-light {
   background: #adb4aa url("/wallpapers/meadow-light.webp") center / cover no-repeat;
@@ -671,10 +694,10 @@ input.sapid-text-field:disabled { color: var(--muted); cursor: default; }
   background: #243243 url("/wallpapers/meadow-dark.webp") center / cover no-repeat;
 }
 .wallpaper-seaside, .wallpaper-seaside-sunrise {
-  background: #dfb99e url("/wallpapers/seaside-sunrise.webp") center / cover no-repeat;
+  background: #91bdd5 url("/wallpapers/seaside-sunrise.webp") 40% 30% / cover no-repeat;
 }
 .desktop-dark .wallpaper-seaside, .wallpaper-seaside-moonrise {
-  background: #222d42 url("/wallpapers/seaside-moonrise.webp") center / cover no-repeat;
+  background: #102841 url("/wallpapers/seaside-moonrise.webp") 40% 30% / cover no-repeat;
 }
 .wallpaper-aurora, .wallpaper-aurora-light {
   background: #8594ae url("/wallpapers/aurora-twilight.webp") center / cover no-repeat;
@@ -3823,6 +3846,7 @@ button,
 .terminal-assistant-subject { font: var(--font-small)/1.5 'Cascadia Code', Consolas, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .terminal-assistant-busy, .terminal-assistant-error { font-size: var(--font-small); }
 .terminal-assistant-toggle.active { background: var(--accent-bg) !important; }
+.assistant-settings .settings-select-field { width: min(100%, 21rem); }
 .assistant-field { display: flex; flex-direction: column; gap: 4px; }
 .assistant-models { display: flex; flex-wrap: wrap; gap: 6px; max-height: 160px; overflow: auto; }
 .assistant-model { font-family: 'Cascadia Code', Consolas, monospace; font-size: var(--font-small); padding: 2px 8px !important; }

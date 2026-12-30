@@ -359,12 +359,14 @@ mod mac {
             file => file?,
         };
         let real = name(&file)?;
-        Ok(if guard.never_read(&real) {
+        // F_GETPATH can return any of the hard links. Check the link count before
+        // interpreting that name as a private path or a symbolic link.
+        Ok(if !folder && other_names(&file.metadata()?) {
+            Err(Unsent::OtherNames)
+        } else if guard.never_read(&real) {
             Err(Unsent::NeverSent)
         } else if real != path && real != path.trim_end_matches('/') {
             Err(Unsent::Link)
-        } else if !folder && other_names(&file.metadata()?) {
-            Err(Unsent::OtherNames)
         } else {
             Ok(file)
         })

@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use arcnix_core::config::preferences::UpdateSettings;
 use arcnix_core::software::updates::{self, Check, Package, Prepared, Release, Source};
 
 use crate::*;
@@ -239,9 +240,14 @@ fn download(ui: &Ui) {
         s.updates.done = 0;
         s.updates.total = release.asset.as_ref()?.size;
         s.updates.cancel = Arc::new(AtomicBool::new(false));
-        Some((s.updates.serial, release, s.updates.cancel.clone()))
+        Some((
+            s.updates.serial,
+            release,
+            s.updates.cancel.clone(),
+            s.config.settings.updates.download_concurrency,
+        ))
     });
-    let Some((serial, release, cancel)) = task else {
+    let Some((serial, release, cancel, concurrency)) = task else {
         return;
     };
     let controller = ui.update_controller.clone();
@@ -252,6 +258,7 @@ fn download(ui: &Ui) {
             &controller.source,
             &release,
             &root,
+            concurrency,
             || {
                 anyhow::ensure!(!cancel.load(Ordering::Relaxed), "Update download canceled");
                 Ok(())
@@ -483,6 +490,18 @@ fn automatic_preferences(ui: Ui) -> impl Widget {
                     .on_checked_change(move |v| {
                         fetch.update_preferences(|s| s.updates.automatic_download = v)
                     }),
+                preferences_ui::setting_field(
+                    false,
+                    "Parallel downloads per update",
+                    preferences_ui::preference_select(
+                        &ui,
+                        false,
+                        "Parallel downloads per update",
+                        (1..=UpdateSettings::MAX_DOWNLOAD_CONCURRENCY).map(|n| (n, n.to_string())),
+                        |s| s.updates.download_concurrency,
+                        |s, n| s.updates.download_concurrency = n,
+                    ),
+                ),
                 sapid::checkbox()
                     .class("preference-check preference-item")
                     .label(i18n::bind("Restart and install automatically when idle"))

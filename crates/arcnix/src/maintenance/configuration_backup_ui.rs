@@ -204,7 +204,7 @@ impl Ui {
                 }
                 self.forget_changed_credentials(&restored.config);
                 formatting::configure(restored.config.settings.display);
-                i18n::set_language(restored.config.settings.language);
+                i18n::set_language(restored.config.settings.resolved_language());
                 self.state.revise(|s| {
                     s.config = restored.config;
                     crate::copilot_tasks::sweep(s);

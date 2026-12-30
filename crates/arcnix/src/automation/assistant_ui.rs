@@ -511,7 +511,7 @@ pub(crate) fn refused_as_stale(error: &anyhow::Error) -> bool {
 
 /// The language replies are written in.
 pub(crate) fn reply_language(s: &State) -> &'static str {
-    match s.config.settings.language {
+    match s.config.settings.resolved_language() {
         Language::SimplifiedChinese => "Simplified Chinese",
         _ => "English",
     }
@@ -913,6 +913,7 @@ pub(crate) fn panel(ui: Ui) -> impl Widget {
                     field(
                         "Model",
                         sapid::text_field()
+                            .unstyled()
                             .name(i18n::bind("Model"))
                             .placeholder(state.map(|s| {
                                 s.config
@@ -946,6 +947,7 @@ pub(crate) fn panel(ui: Ui) -> impl Widget {
                             field(
                                 "Endpoint",
                                 sapid::text_field()
+                                    .unstyled()
                                     .name(i18n::bind("Endpoint"))
                                     .placeholder(state.map(|s| {
                                         s.config
@@ -971,6 +973,7 @@ pub(crate) fn panel(ui: Ui) -> impl Widget {
                     field(
                         "API key",
                         sapid::text_field()
+                            .unstyled()
                             .purpose(Purpose::Password)
                             .name(i18n::bind("API key"))
                             .placeholder(state.map(|s| {

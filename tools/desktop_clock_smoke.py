@@ -21,9 +21,7 @@ def set_clock(peer, epoch, offset, dock, *, zone='', **preferences):
 
 
 def main():
-    language_scope = (
-        'Auto follows the Arcnix app language. This setting applies only to this desktop.'
-    )
+    language_scope = 'This setting applies only to this desktop.'
     out = ROOT / 'artifacts/desktop-clock' / f'run-{time.time_ns()}'
     out.mkdir(parents=True)
     with Peer(out / 'east') as east, Peer(out / 'west') as west, ReleaseServer(b'', '0.0.0') as updates:
@@ -294,13 +292,13 @@ def main():
 
             button('Region & language').click()
             expect(panel.locator('.setting-file-size-units:visible')).to_be_visible()
-            expect(panel.locator('.setting-display-language:visible')).to_have_text('Auto')
+            expect(panel.locator('.setting-display-language:visible')).to_have_text('Follow app')
             expect(panel.get_by_text(language_scope, exact=True)).to_be_visible()
             panel.locator('.setting-display-language:visible').click()
             page.get_by_role('option', name='简体中文', exact=True).click()
             eventually(lambda: read_desktop_settings(west_prefs).get('language') == 'SimplifiedChinese')
             expect(button('区域与语言')).to_have_attribute('aria-pressed', 'true')
-            expect(panel.get_by_text('选择“自动”会跟随 Arcnix 应用的语言。此设置仅对当前桌面生效。', exact=True)).to_be_visible()
+            expect(panel.get_by_text('此设置仅对当前桌面生效。', exact=True)).to_be_visible()
             expect(panel.locator('.setting-file-size-units:visible')).to_be_visible()
             expect(page.locator('.workbench-tabs').get_by_role('button', name='Desktop', exact=True)).to_be_visible()
             expect(page.locator('.desktop-shortcuts').get_by_role('button', name='终端', exact=True)).to_be_visible()
@@ -313,8 +311,8 @@ def main():
 
             eventually(lambda: read_desktop_settings(west_prefs).get('language') == 'English')
             panel.get_by_role('combobox', name='Display language').click()
-            page.get_by_role('option', name='Auto', exact=True).click()
-            expect(panel.get_by_role('combobox', name='Display language')).to_have_text('Auto')
+            page.get_by_role('option', name='Follow app', exact=True).click()
+            expect(panel.get_by_role('combobox', name='Display language')).to_have_text('Follow app')
             eventually(lambda: read_desktop_settings(west_prefs).get('language') is None)
 
             set_desktop_mode(panel, 'Dark')

@@ -8,6 +8,7 @@ pub fn init(scope: &Scope, language: Language) {
     LANGUAGE.with(|slot| slot.set(Some(scope.cage(language))));
 }
 pub fn set_language(language: Language) {
+    crate::crash_report::set_language(language);
     LANGUAGE.with(|slot| {
         if let Some(state) = slot.get() {
             state.revise(|current| *current = language);
@@ -33,7 +34,7 @@ pub(crate) fn workspace_language(s: &crate::State) -> Language {
     if crate::server_desktop::visible(s) {
         crate::desktop_system_settings::language(s)
     } else {
-        s.config.settings.language
+        s.config.settings.resolved_language()
     }
 }
 

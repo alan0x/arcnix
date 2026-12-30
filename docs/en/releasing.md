@@ -99,6 +99,12 @@ in the background. Clicking the icon shows the release notes and progress.
 Once ready, choose **Restart and install** to confirm, or **Later** to defer.
 Automatic download and unattended installation have separate preferences.
 
+On Windows x64, **Settings → Updates → Parallel downloads per update** sets
+the number of HTTP byte ranges for the next manual or automatic download
+(1–20, default 5). Choose 1 for a single request. If the server ignores or
+rejects ranges, Arcnix downloads the whole package in one request. The full
+package must pass the same size and SHA-256 checks before installation.
+
 Verified files are staged beside the configuration under `updates`. A trusted
 copy of the current program validates the plan and acknowledges readiness before
 the current process exits. Installation requires no SSH connection, no pending transfers or tasks, and no unsaved editor work.
@@ -179,25 +185,30 @@ formatting settings. Compilation, Clippy and tests use **Rust 1.100.0**.
 Arcnix distributes new versions through GitHub Releases. All workspace crates
 set `publish = false` in their Cargo manifests.
 
-## Copilot release candidate
+## Release verification record
 
-The release target is `0.8.0`. See the [validation log](validation.md) for the results from
-`0.8.0-rc.1` and the limits of the isolated tests. Use the packaged app for the remaining
-Keychain checks.
+See the [v0.8.0 package checks](releases/0.8.0.md) for the final tag.
+
+Keep a separate record in the release PR for each tag. Copy the relevant checks below and record the tag, source commit, platform, package checksum, tester, date and evidence for each result. Mark checks that were skipped or could not run. A candidate's results do not certify the final packages.
+
+For new releases each package in `release-manifest.json` includes a `features` array of Arcnix feature names from the packaging matrix. An empty array means that no optional Arcnix features were selected. For older manifests without this field, check `tools/release_targets.py` at the tagged commit where available. Compare the supported platforms and actions in both website translations with the actual builds before merging the sync PR. Merged PR titles can describe experiments that shipped disabled.
+
+## Copilot 0.8.0 verification checklist
+
+The candidate was `0.8.0-rc.1`. These checks describe how to test the upgrade and packaged app. Unchecked items have no result recorded here.
 
 ### Before the tag
 
-- [x] The workspace, internal dependency, lockfile and changelog use `0.8.0`.
-- [x] `cargo xtask release-check v0.8.0` passes on the preparation branch (Python 3.11 or later).
-- [ ] Set the date in `CHANGELOG.md` when the release date is known.
-- [ ] The owner has merged the remaining changes (#277, #268, #269, #276 and #267)
-      and the version update into `main`. CI passes on the final commit, including
-      "Copilot release build (Apple silicon)".
-- [ ] Run `cargo xtask release-check v0.8.0` again on the commit selected for release.
+- [ ] The Copilot stack up to #275, #273 and the release preparation are merged into `main` with
+      merge commits, and CI passes there, including "Copilot release build (Apple silicon)".
+- [x] The workspace, internal dependency, lockfile and changelog use `0.8.0-rc.1`.
+- [x] `python3 tools/check_release.py v0.8.0-rc.1` passes (Python 3.11 or later).
 
-Pushing `v0.8.0` starts the public release workflow for all five platforms. Users running
-`0.8.0-rc.1` must install `0.8.0` manually because the updater compares only major, minor
-and patch numbers.
+A candidate such as `v0.8.0-rc.1` needs that exact version in the manifests, and the final release
+needs another change to `0.8.0`. The tag builds all five platforms and publishes them as a
+prerelease that anyone can download. Arcnix does not offer prereleases as updates, and the website
+does not change. Someone who runs the candidate is **not** offered the final release of the same
+version, and has to install it by hand.
 
 ### Upgrade from 0.7.4
 
@@ -206,7 +217,7 @@ Use a separate macOS account or Mac with test servers and a test API key. A rele
 
 - [ ] In 0.7.4, save a server with a password, one with a key passphrase, and a DeepSeek key.
       Check that connecting and Ask work. Keep a copy of the configuration file.
-- [ ] Replace the app with the packaged build under test. The servers, groups and settings are all there.
+- [ ] Replace the app with the candidate. The servers, groups and settings are all there.
 - [ ] macOS asks once for each saved password or key. After **Always Allow**, connecting and Ask
       work without typing them again, also after Arcnix is restarted.
 - [ ] After **Deny**, Arcnix says that it cannot read the key. It loses nothing and sends nothing.

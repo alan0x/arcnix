@@ -114,7 +114,7 @@ where
                 )
             } else {
                 (
-                    s.config.settings.language,
+                    s.config.settings.resolved_language(),
                     s.config.settings.theme.is_dark(s.system_dark),
                 )
             }]
@@ -240,13 +240,13 @@ impl Ui {
 
     pub(crate) fn update_preferences(&self, change: impl FnOnce(&mut AppSettings)) {
         let mut config = self.state.with(|s| s.config.clone());
-        let previous_language = config.settings.language;
+        let previous_language = config.settings.resolved_language();
         let previous_hidden = config.settings.show_hidden_files;
         change(&mut config.settings);
         let result = self.persist_config(&config);
         match result {
             Ok(()) => {
-                let language = config.settings.language;
+                let language = config.settings.resolved_language();
                 formatting::configure(config.settings.display);
                 if language != previous_language {
                     i18n::set_language(language);
@@ -273,7 +273,7 @@ impl Ui {
         }
     }
 
-    pub(crate) fn change_language(&self, language: Language) {
+    pub(crate) fn change_language(&self, language: Option<Language>) {
         self.update_preferences(|settings| settings.language = language);
     }
 
@@ -352,8 +352,9 @@ fn language_and_theme(ui: &Ui) -> impl Widget + use<> {
         false,
         ("Language", ControlStyle::Dropdown),
         [
-            (Language::English, "English"),
-            (Language::SimplifiedChinese, "简体中文"),
+            (None, "Follow system"),
+            (Some(Language::English), "English"),
+            (Some(Language::SimplifiedChinese), "简体中文"),
         ],
         |s| s.config.settings.language,
         |_| true,

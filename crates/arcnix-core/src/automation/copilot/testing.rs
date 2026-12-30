@@ -226,7 +226,6 @@ impl Gate {
 
 impl ToolHost for Gate {
     fn fetch(&self, read: &Fetch<'_>) -> Result<Value, String> {
-        self.entered.fetch_add(1, Ordering::SeqCst);
         {
             let mut open = self.open.lock().unwrap();
             if read.cancel.load(Ordering::Acquire) {
@@ -235,6 +234,8 @@ impl ToolHost for Gate {
             open.entry(read.link)
                 .or_insert_with(|| read.identity.clone());
         }
+        // Tests may close the link or cancel the read as soon as they see it start.
+        self.entered.fetch_add(1, Ordering::SeqCst);
         let server = &read.identity.server;
         let until = Instant::now() + Duration::from_secs(10);
         while self.held.lock().unwrap().contains(server) {

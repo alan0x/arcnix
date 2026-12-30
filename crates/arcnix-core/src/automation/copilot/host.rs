@@ -34,6 +34,9 @@ use super::{local_files, server_tools};
 use crate::config::model::AppConfig;
 use crate::config::store::ConfigStore;
 
+const REOPEN_HISTORY: &str = "This conversation is read-only. Reopen it from History to retry.";
+const RETRY_SYNC: &str = "The conversation could not be synced. Reopen it from History to retry.";
+
 /// What the panel asks for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
@@ -307,6 +310,9 @@ pub struct Host<H: ToolHost> {
     /// What each registered session was opened for. Any difference from the saved configuration
     /// revokes or renews the registration (slice 5 review 4).
     bindings: HashMap<String, Binding>,
+    /// A first send blocked before the runtime received it. The panel still
+    /// sends session=None on retry, so remember this server's empty session.
+    pending_starts: HashMap<String, String>,
     /// Text a restart interrupted, offered back by session.
     returned: HashMap<String, Vec<String>>,
     /// What each server's reads may use, as last seen: its account and connected SSH generation,
@@ -433,6 +439,7 @@ impl<H: ToolHost> Host<H> {
             provider,
             ssh: HashMap::new(),
             bindings: HashMap::new(),
+            pending_starts: HashMap::new(),
             returned: HashMap::new(),
             transports: HashMap::new(),
             gates: servers::Gates::default(),
@@ -486,6 +493,7 @@ impl<H: ToolHost> Host<H> {
     /// Retires this host's connection: its registrations, cards and questions end, and nothing more
     /// is written on it. Its conversations are handed to the next host.
     pub fn retire(mut self) -> Handover {
+        self.worker.flush_cursors(&mut self.index, None);
         let carried = self.worker.carry();
         self.worker.retire();
         Handover {
@@ -549,6 +557,10 @@ impl<H: ToolHost> Host<H> {
         }
     }
 
+    pub(super) fn index_requires_reload(&self) -> bool {
+        self.index.reload_required()
+    }
+
     pub fn worker(&self) -> &Worker<H> {
         &self.worker
     }
@@ -590,6 +602,8 @@ impl<H: ToolHost> Host<H> {
     /// and a local place by what its workspace found only: neither ever stands in for the other. A
     /// WSL profile is one or the other by how it is saved to connect now.
     fn find(&self, config: &AppConfig, server: &str) -> Result<Target, Refusal> {
+        #[cfg(test)]
+        tests::TARGET_LOOKUPS.set(tests::TARGET_LOOKUPS.get() + 1);
         let profile = config.servers.iter().find(|profile| profile.id == server);
         if let Some(opened) = &self.locals {
             let distribution = profile.and_then(|profile| profile.direct_wsl());
@@ -645,6 +659,11 @@ impl<H: ToolHost> Host<H> {
     /// The server's conversations for History, with what each allows now. Readable whatever the
     /// server allows now: without an identity, every one is read-only.
     fn listed(&self, server: &str) -> Vec<Listed> {
+        // Keep history accessible without opening a session for an unconfirmed binding.
+        let binding_error = self
+            .index
+            .pending_refusal()
+            .map(|refused| refused.message());
         let identity = self.target(server).ok().map(|target| target.identity);
         self.index
             .history(server, identity.as_ref(), self.snapshot.recipient())
@@ -656,7 +675,8 @@ impl<H: ToolHost> Host<H> {
                         .index
                         .opening(&conversation.session_id)
                         .err()
-                        .map(|refused| refused.message()),
+                        .map(|refused| refused.message())
+                        .or(binding_error),
                     Standing::PreviousIdentity => Some(Refused::PreviousIdentity.message()),
                     Standing::OtherRecipient => Some(Refused::OtherRecipient.message()),
                 },
@@ -675,11 +695,10 @@ impl<H: ToolHost> Host<H> {
             Some(session) => session,
             // The most recent one that can continue: an interrupted first open must not hide the
             // previous usable conversation.
-            None => match self
-                .listed(server)
-                .into_iter()
-                .find(|listed| listed.read_only.is_none())
-            {
+            None => match self.listed(server).into_iter().find(|listed| {
+                listed.read_only.is_none()
+                    || listed.read_only == Some(Refused::UnconfirmedBinding.message())
+            }) {
                 Some(listed) => listed.session,
                 None => return Ok(Done::Nothing),
             },
@@ -689,23 +708,41 @@ impl<H: ToolHost> Host<H> {
             .into_iter()
             .find(|listed| listed.session == session)
             .ok_or_else(|| Refusal::Open(Refused::Unknown.message().into()))?;
-        if !self.worker.shows(&session) {
-            if listed.read_only.is_none() {
-                self.ensure_open(&session, &target)?;
-            } else if self.worker.server_of(&session).is_none() {
-                // Read from the runtime's local transcript: the session is not opened, and no
-                // tool is registered for it.
-                let bound = Bound {
-                    conversation: session.clone(),
-                    server: server.to_owned(),
-                    account: target.account.clone(),
-                    place: target.place,
-                };
-                self.worker
-                    .show_to_read(&session, bound)
-                    .map_err(|error| Refusal::Open(format!("{error:?}")))?;
+        // Opening from History retries registration. A failed retry need not
+        // hide messages the worker can still show without a registration.
+        let writable = listed.read_only.is_none()
+            || listed.read_only == Some(Refused::UnconfirmedBinding.message());
+        if writable && let Err(error) = self.ensure_open(&session, &target) {
+            self.worker.revoke(&session);
+            self.bindings.remove(&session);
+            if !self.worker.shows(&session)
+                && self.items(&session).is_empty()
+                && !matches!(
+                    error,
+                    Refusal::Send(SendError::Blocked(Blocked::Conversation(
+                        Refused::UnconfirmedBinding
+                    )))
+                )
+            {
+                return Err(error);
             }
-            self.worker.restore(&session);
+        }
+        if self.worker.server_of(&session).is_none() {
+            // Read from the runtime's local transcript: the session is not opened, and no
+            // tool is registered for it.
+            let bound = Bound {
+                conversation: session.clone(),
+                server: server.to_owned(),
+                account: target.account.clone(),
+                place: target.place,
+            };
+            self.worker
+                .show_to_read(&session, bound)
+                .map_err(|error| Refusal::Open(format!("{error:?}")))?;
+        }
+        self.worker.restore(&session);
+        if self.pending_starts.get(server) == Some(&session) {
+            self.pending_starts.remove(server);
         }
         Ok(Done::Shown(session))
     }
@@ -742,6 +779,11 @@ impl<H: ToolHost> Host<H> {
         self.index
             .check(session, &target.identity, self.snapshot.recipient())
             .map_err(|refused| Refusal::Send(SendError::Blocked(Blocked::Conversation(refused))))?;
+        self.register(session, target)
+    }
+
+    /// The caller checked the binding or has explicit consent to change its recipient.
+    fn register(&mut self, session: &str, target: &Target) -> Result<(), Refusal> {
         let binding = Binding {
             identity: target.identity.clone(),
             account: target.account.clone(),
@@ -804,22 +846,48 @@ impl<H: ToolHost> Host<H> {
                 }) {
                     return Err(Refusal::Moved);
                 }
+                let new = session.is_none();
                 let session = match session {
                     Some(session) => session,
-                    None => {
+                    None => match self.pending_starts.remove(&server).filter(|session| {
                         self.index
-                            .start(
-                                &server,
-                                &target.identity,
-                                self.snapshot.recipient(),
-                                &self.provider,
-                                now(),
-                            )
-                            .map_err(|error| Refusal::Index(format!("{error:#}")))?
-                            .session_id
-                    }
+                            .conversation(session)
+                            .is_some_and(|conversation| {
+                                conversation.identity == target.identity
+                                    && conversation.recipient == self.snapshot.recipient()
+                            })
+                    }) {
+                        Some(pending) => pending,
+                        None => {
+                            self.index
+                                .start(
+                                    &server,
+                                    &target.identity,
+                                    self.snapshot.recipient(),
+                                    &self.provider,
+                                    now(),
+                                )
+                                .map_err(|error| Refusal::Index(format!("{error:#}")))?
+                                .session_id
+                        }
+                    },
                 };
-                self.ensure_open(&session, &target)?;
+                if let Err(error) = self.ensure_open(&session, &target) {
+                    if new
+                        && matches!(
+                            error,
+                            Refusal::Send(SendError::Blocked(Blocked::Conversation(
+                                Refused::UnconfirmedBinding
+                            )))
+                        )
+                    {
+                        self.pending_starts.insert(server, session);
+                    }
+                    return Err(error);
+                }
+                if self.pending_starts.get(&server) == Some(&session) {
+                    self.pending_starts.remove(&server);
+                }
                 let ticket = self
                     .worker
                     .ticket(&session)
@@ -846,7 +914,20 @@ impl<H: ToolHost> Host<H> {
                         }
                         Ok(Done::Shown(session))
                     }
-                    Err(error) => Err(Refusal::Send(error)),
+                    Err(error) => {
+                        // A failed first tool-list flush can block the final checkpoint too.
+                        if new
+                            && matches!(
+                                error,
+                                SendError::Blocked(Blocked::Conversation(
+                                    Refused::UnconfirmedBinding
+                                ))
+                            )
+                        {
+                            self.pending_starts.insert(server, session);
+                        }
+                        Err(Refusal::Send(error))
+                    }
                 }
             }
             Command::Open { server, session } => self.open(&server, session),
@@ -946,10 +1027,21 @@ impl<H: ToolHost> Host<H> {
                     return Err(Refusal::Moved);
                 }
                 let recipient = self.snapshot.recipient().to_owned();
-                self.index
-                    .rebind(&session, &target.identity, &recipient, &self.provider)
-                    .map_err(|error| Refusal::Index(format!("{error:#}")))?;
-                self.ensure_open(&session, &target)?;
+                match self.index.check(&session, &target.identity, &recipient) {
+                    Ok(_) | Err(Refused::OtherRecipient) => {}
+                    Err(refused) => return Err(Refusal::Index(refused.message().into())),
+                }
+                // Keep the original read-only binding until the checked reopen succeeds.
+                // The host handles no sends or tool calls between registration and rebind.
+                self.register(&session, &target)?;
+                if let Err(error) =
+                    self.index
+                        .rebind(&session, &target.identity, &recipient, &self.provider)
+                {
+                    self.worker.revoke(&session);
+                    self.bindings.remove(&session);
+                    return Err(Refusal::Index(format!("{error:#}")));
+                }
                 Ok(Done::Shown(session))
             }
             Command::Rename {
@@ -1135,18 +1227,63 @@ impl<H: ToolHost> Host<H> {
     /// Answers the consent cards whose time ran out.
     pub fn tick(&mut self, now: Instant) {
         self.worker.expire_due(now);
+        self.worker.flush_cursors(&mut self.index, Some(now));
     }
 
     /// Every opened conversation as the panel shows it, by session.
     pub fn views(&self) -> Vec<(String, ConversationView)> {
-        self.worker
-            .sessions()
+        self.snapshot_views(None).unwrap_or_default()
+    }
+
+    /// Compare with the sorted panel snapshot before copying any transcript. Read the
+    /// configuration once for this snapshot only. Sends and tool calls still check it afresh.
+    pub(super) fn snapshot_views(
+        &self,
+        previous: Option<&mut [(String, ConversationView)]>,
+    ) -> Option<Vec<(String, ConversationView)>> {
+        let mut sessions = self.worker.sessions();
+        sessions.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let config = (!sessions.is_empty())
+            .then(|| ConfigStore::at(self.settings.clone()).load().ok())
+            .flatten();
+        // Resolve each server only once, even when many conversations share
+        // it. Neither a successful lookup nor a refusal outlives this snapshot.
+        let mut targets = HashMap::new();
+        let mut views: Vec<_> = sessions
             .into_iter()
             .map(|(session, server)| {
-                let view = self.view(&server, &session);
+                let target = targets.entry(server).or_insert_with_key(|server| {
+                    config
+                        .as_ref()
+                        .and_then(|config| self.find(config, server).ok())
+                });
+                let view = self.view_details(&session, target.as_ref());
                 (session, view)
             })
-            .collect()
+            .collect();
+        if let Some(previous) = previous
+            && previous.len() == views.len()
+            && previous
+                .iter_mut()
+                .zip(&views)
+                .all(|((id, old), (session, details))| {
+                    if id != session || old.items != self.items(session) {
+                        return false;
+                    }
+                    // Compare all remaining fields with derived equality, without cloning the
+                    // items.
+                    let items = std::mem::take(&mut old.items);
+                    let same = old == details;
+                    old.items = items;
+                    same
+                })
+        {
+            return None;
+        }
+        for (session, view) in &mut views {
+            view.items = self.items(session).to_vec();
+        }
+        Some(views)
     }
 
     /// Applies what the runtime sent. A tool call is answered only after its session's binding
@@ -1167,13 +1304,21 @@ impl<H: ToolHost> Host<H> {
     /// as for a call, so a server or permission change saved while it was read is applied before
     /// anything it read can leave.
     pub fn on_read_done(&mut self, done: ReadDone) -> Option<String> {
+        self.on_read_done_with_clock(done, Instant::now)
+    }
+
+    fn on_read_done_with_clock(
+        &mut self,
+        done: ReadDone,
+        now: impl FnOnce() -> Instant,
+    ) -> Option<String> {
         if done.ticket.generation != self.worker.generation() {
             return None;
         }
         let session = done.ticket.session_id.clone();
         self.refresh_session(&session);
         // The clock after the checks: the time they took counts against the read's deadline.
-        self.worker.on_read_done(done, Instant::now())
+        self.worker.on_read_done(done, now())
     }
 
     /// Applies every read result as it arrives, until no read is left. For tests.
@@ -1192,21 +1337,33 @@ impl<H: ToolHost> Host<H> {
     /// A conversation as the panel shows it, read-only when it is not the server's current
     /// identity's or not bound to the runtime's recipient.
     pub fn view(&self, server: &str, session: &str) -> ConversationView {
-        let read_only = match self.target(server) {
-            Ok(target) => self
+        let mut view = self.view_details(session, self.target(server).ok().as_ref());
+        view.items = self.items(session).to_vec();
+        view
+    }
+
+    fn items(&self, session: &str) -> &[Item] {
+        self.worker
+            .transcript(session)
+            .map(|transcript| transcript.items())
+            .unwrap_or_default()
+    }
+
+    fn view_details(&self, session: &str, target: Option<&Target>) -> ConversationView {
+        let registered = self.worker.ticket(session).is_some();
+        let read_only = match target {
+            Some(target) => self
                 .index
-                .check(session, &target.identity, self.snapshot.recipient())
+                .binding(session, &target.identity, self.snapshot.recipient())
                 .err()
                 .map(|refused| refused.message())
-                .or_else(|| self.index.opening(session).err().map(|e| e.message())),
-            Err(_) => Some("Read-only"),
+                .or_else(|| self.index.opening(session).err().map(|e| e.message()))
+                .or_else(|| self.index.pending_refusal().map(|_| RETRY_SYNC))
+                .or_else(|| (!registered).then_some(REOPEN_HISTORY)),
+            None => Some("Read-only"),
         };
         ConversationView {
-            items: self
-                .worker
-                .transcript(session)
-                .map(|transcript| transcript.items().to_vec())
-                .unwrap_or_default(),
+            items: Vec::new(),
             cards: self
                 .worker
                 .cards()
@@ -1238,7 +1395,7 @@ impl<H: ToolHost> Host<H> {
                 .chain(self.returned.get(session).into_iter().flatten().cloned())
                 .collect(),
             running: self.worker.running(session).is_some(),
-            registered: self.worker.ticket(session).is_some(),
+            registered,
             read_only,
             title: self
                 .index
@@ -1248,9 +1405,13 @@ impl<H: ToolHost> Host<H> {
             other_provider: self
                 .index
                 .conversation(session)
-                .filter(|conversation| conversation.recipient != self.snapshot.recipient())
                 .filter(|_| read_only == Some(Refused::OtherRecipient.message()))
-                .map(|conversation| conversation.provider.clone()),
+                .map(|conversation| {
+                    self.index
+                        .previous_provider(session)
+                        .unwrap_or(&conversation.provider)
+                        .to_owned()
+                }),
         }
     }
 }
@@ -1261,7 +1422,7 @@ pub(crate) mod tests {
 
     use super::super::conversations::OpenRefused;
     use super::super::session::tests::{World, faithful, methods, runtime};
-    use super::super::testing::Gate;
+    use super::super::testing::{Gate, until};
     use super::*;
     use crate::config::model::ServerProfile;
 
@@ -1417,6 +1578,22 @@ pub(crate) mod tests {
     /// Arcnix started again over the same copilot folder and settings: a new runtime, whose
     /// `session/hydrate` answers `transcript`, and a host that has shown nothing yet.
     fn restarted<H: ToolHost>(host: Host<H>, transcript: Value) -> (Host<NoTools>, Asked) {
+        restarted_with(
+            host,
+            Box::new(move |method, params| {
+                if method == "session/hydrate" {
+                    transcript.clone()
+                } else {
+                    faithful(method, params)
+                }
+            }),
+        )
+    }
+
+    fn restarted_with<H: ToolHost>(
+        host: Host<H>,
+        answer: super::super::testing::Answer,
+    ) -> (Host<NoTools>, Asked) {
         let Host {
             snapshot,
             layout,
@@ -1424,13 +1601,7 @@ pub(crate) mod tests {
             provider,
             ..
         } = host;
-        let (connection, asked) = runtime(Box::new(move |method, params| {
-            if method == "session/hydrate" {
-                transcript.clone()
-            } else {
-                faithful(method, params)
-            }
-        }));
+        let (connection, asked) = runtime(answer);
         let worker = Worker::new(Arc::new(connection), &snapshot, Arc::new(NoTools));
         let index = Index::load(layout.base()).unwrap();
         let host = Host::new(worker, index, snapshot, layout, settings, provider);
@@ -1439,6 +1610,97 @@ pub(crate) mod tests {
 
     fn count(asked: &Asked, method: &str) -> usize {
         methods(asked).iter().filter(|m| *m == method).count()
+    }
+
+    thread_local! {
+        pub(super) static TARGET_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn idle_snapshots_read_once_and_resolve_each_distinct_server_once() {
+        use crate::config::store::DOCUMENT_READS;
+
+        let (mut host, _, _root) = host();
+        let target = host.target("server-1").unwrap();
+        let mut opened = 0;
+        for size in [0, 1, 20, 100] {
+            while opened < size {
+                let session = host
+                    .index
+                    .start("server-1", &target.identity, "other", "Other", opened)
+                    .unwrap()
+                    .session_id;
+                host.worker
+                    .show_to_read(
+                        &session,
+                        Bound {
+                            conversation: session.clone(),
+                            server: target.server.clone(),
+                            account: target.account.clone(),
+                            place: target.place,
+                        },
+                    )
+                    .unwrap();
+                opened += 1;
+            }
+            let mut views = host.views();
+            assert_eq!(views.len(), size as usize);
+            let reads = DOCUMENT_READS.get();
+            let lookups = TARGET_LOOKUPS.get();
+            for _ in 0..3 {
+                assert!(host.snapshot_views(Some(&mut views)).is_none());
+            }
+            let expected = if size == 0 { 0 } else { 3 };
+            assert_eq!(DOCUMENT_READS.get() - reads, expected, "{size} sessions");
+            assert_eq!(TARGET_LOOKUPS.get() - lookups, expected, "{size} sessions");
+        }
+
+        // A missing server is a separate lookup, shared only by its own sessions.
+        for session in ["missing-a", "missing-b"] {
+            host.worker
+                .show_to_read(
+                    session,
+                    Bound {
+                        conversation: session.into(),
+                        server: "missing".into(),
+                        account: target.account.clone(),
+                        place: target.place,
+                    },
+                )
+                .unwrap();
+        }
+        let lookups = TARGET_LOOKUPS.get();
+        let views = host.views();
+        assert_eq!(TARGET_LOOKUPS.get() - lookups, 2);
+        for (id, view) in views {
+            let expected = if id.starts_with("missing-") {
+                "Read-only"
+            } else {
+                Refused::OtherRecipient.message()
+            };
+            assert_eq!(view.read_only, Some(expected));
+        }
+    }
+
+    #[test]
+    fn snapshots_recheck_saved_identity_and_keep_unchanged_transcripts() {
+        let (mut host, _, _root) = host();
+        for text in ["one", "two"] {
+            host.handle(send_text(&host, None, text)).unwrap();
+        }
+        let mut views = host.views();
+        assert_eq!(views.len(), 2);
+        assert!(
+            views
+                .iter()
+                .all(|(_, v)| v.read_only.is_none() && !v.items.is_empty())
+        );
+        assert!(host.snapshot_views(Some(&mut views)).is_none());
+        assert_eq!(views, host.views());
+        std::fs::write(&host.settings, "{").unwrap();
+        let mut locked = host.snapshot_views(Some(&mut views)).unwrap();
+        assert!(locked.iter().all(|(_, v)| v.read_only == Some("Read-only")));
+        assert!(host.snapshot_views(Some(&mut locked)).is_none());
     }
 
     /// History (design: Conversations, Default): after a restart, opening the panel resumes the
@@ -1511,6 +1773,192 @@ pub(crate) mod tests {
             }),
             Err(Refusal::Open(_))
         ));
+    }
+
+    /// Drop the host without a tick, terminal or shutdown flush. The new
+    /// runtime replays the missing delta even though hydrate already saw it.
+    #[test]
+    fn restart_before_a_stream_checkpoint_does_not_duplicate_the_reply_or_resend() {
+        use serde_json::json;
+
+        use super::super::connection::Inbound;
+
+        let (mut host, asked, _root) = host();
+        let Ok(Done::Shown(session)) = host.handle(send_text(&host, None, "Status?")) else {
+            panic!("a conversation")
+        };
+        let turn = asked
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(m, _)| m == "turn/start")
+            .unwrap()
+            .1["turn_id"]
+            .clone();
+        let delta = |generation| {
+            Event::Inbound(Inbound {
+                generation,
+                seq: 1,
+                method: "projection/envelope".into(),
+                params: json!({
+                    "session_id":session,"turn_id":turn,"thread_id":"T1","seq":5,
+                    "cursor":{"stream":"s1","seq":5},
+                    "payload":{"type":"assistant_delta","data":{"assistant_segment_id":"s","text":"nginx is stopped."}}
+                }),
+                id: None,
+                received: Instant::now(),
+            })
+        };
+        let saved = |host: &Host<NoTools>| {
+            Index::load(host.layout.base())
+                .unwrap()
+                .conversation(&session)
+                .unwrap()
+                .cursor
+                .clone()
+                .unwrap()
+        };
+        let before = saved(&host);
+        assert_eq!(before.seq, 4);
+        host.on_event(delta(host.worker.generation()));
+        assert!(matches!(host.view("server-1",&session).items.last(),
+            Some(Item::Reply{text,done:false,..}) if text=="nginx is stopped."));
+        assert_eq!(saved(&host), before);
+
+        let mut history = kept("Status?");
+        history["session_id"] = json!(session);
+        history["cursor"] = json!({"stream":"s1","seq":5});
+        history["messages"][0]["turn_id"] = turn.clone();
+        history["messages"][1]["turn_id"] = turn.clone();
+        let (mut host, asked) = restarted(host, history);
+        host.handle(Command::Open {
+            server: "server-1".into(),
+            session: Some(session.clone()),
+        })
+        .unwrap();
+        let after = asked
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(m, _)| m == "session/open")
+            .unwrap()
+            .1["after"]
+            .clone();
+        assert_eq!(after, json!(before));
+        host.on_event(delta(host.worker.generation()));
+        let view = host.view("server-1", &session);
+        assert!(
+            matches!(&view.items[..], [Item::User{text:question,..},Item::Reply{text,done:true,..}]
+            if question=="Status?" && text=="nginx is stopped.")
+        );
+        assert_eq!(count(&asked, "turn/start"), 0);
+        assert_eq!(count(&asked, "turn/steer"), 0);
+    }
+
+    #[test]
+    fn reopening_retries_failed_history_and_keeps_live_turns_once() {
+        use serde_json::json;
+
+        let (mut host, _, _root) = host();
+        let Ok(Done::Shown(session)) = host.handle(send_text(&host, None, "Earlier")) else {
+            panic!("a conversation")
+        };
+        let sent = std::cell::Cell::new(None);
+        let (mut host, asked) = restarted_with(
+            host,
+            Box::new(move |method, params| {
+                match method {
+                    "turn/start" => sent.set(Some(params["turn_id"].clone())),
+                    "session/hydrate" => {
+                        let Some(turn) = sent.take() else {
+                            return json!({});
+                        };
+                        let mut history = kept("Earlier");
+                        history["messages"].as_array_mut().unwrap().push(json!({
+                            "role": "user", "turn_id": turn, "thread_id": "T2", "content": "Later"
+                        }));
+                        history["messages"].as_array_mut().unwrap().push(json!({
+                            "role": "assistant", "thread_id": "T2", "content": "Already streaming"
+                        }));
+                        return history;
+                    }
+                    _ => {}
+                }
+                faithful(method, params)
+            }),
+        );
+        let open = Command::Open {
+            server: "server-1".into(),
+            session: Some(session.clone()),
+        };
+        host.handle(open.clone()).unwrap();
+        let view = host.view("server-1", &session);
+        assert!(view.registered && matches!(&view.items[..], [Item::Notice(_)]));
+        host.handle(send_text(&host, Some(&session), "Later"))
+            .unwrap();
+        host.handle(open.clone()).unwrap();
+        host.handle(open).unwrap();
+        assert_eq!(count(&asked, "session/hydrate"), 2);
+        assert_eq!(count(&asked, "peer/tools/register"), 1);
+        assert_eq!(count(&asked, "turn/start"), 1);
+        assert!(matches!(&host.view("server-1", &session).items[..],
+            [Item::User { text: first, .. }, Item::Reply { .. }, Item::User { text: second, confirmed: false, .. }]
+            if first == "Earlier" && second == "Later"
+        ));
+    }
+
+    #[test]
+    fn an_empty_history_is_cached_even_when_registration_needs_renewal() {
+        let (mut host, _, _root) = host();
+        let Ok(Done::Shown(session)) = host.handle(send_text(&host, None, "Earlier")) else {
+            panic!("a conversation")
+        };
+        let (mut host, asked) = restarted(host, serde_json::json!({"messages": []}));
+        let open = Command::Open {
+            server: "server-1".into(),
+            session: Some(session.clone()),
+        };
+        host.handle(open.clone()).unwrap();
+        host.worker.revoke(&session);
+        host.handle(open).unwrap();
+        let view = host.view("server-1", &session);
+        assert!(view.registered && view.items.is_empty());
+        assert_eq!(count(&asked, "session/hydrate"), 1);
+        assert_eq!(count(&asked, "peer/tools/register"), 2);
+    }
+
+    #[test]
+    fn same_second_resume_uses_the_last_usable_insertion_after_restart() {
+        let (mut host, _, _root) = host();
+        let identity = host.target("server-1").unwrap().identity;
+        let recipient = host.snapshot.recipient().to_owned();
+        let [first, second, interrupted] = std::array::from_fn(|_| {
+            host.index
+                .start("server-1", &identity, &recipient, "Custom", 1_000)
+                .unwrap()
+                .session_id
+        });
+        host.index.opened(&first, 3, None).unwrap();
+        host.index.opened(&second, 3, None).unwrap();
+        host.index.touch(&second, 999).unwrap();
+        assert_eq!(
+            host.index.resume(&identity, &recipient).unwrap().session_id,
+            interrupted
+        );
+
+        let (mut host, _) = restarted(host, kept("Second"));
+        let listed = host.listed("server-1");
+        assert_eq!(listed[0].session, interrupted);
+        assert!(listed[0].read_only.is_some());
+        assert_eq!(listed[1].session, second);
+        assert_eq!(listed[2].session, first);
+        assert_eq!(
+            host.handle(Command::Open {
+                server: "server-1".into(),
+                session: None
+            }),
+            Ok(Done::Shown(second))
+        );
     }
 
     /// History lists the server's conversations, most recent first, with those of another
@@ -1591,6 +2039,176 @@ pub(crate) mod tests {
         assert_eq!(count(&asked, "turn/start"), 0, "nothing sent");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_first_send_reuses_its_empty_session_on_retry() {
+        use crate::config::store::{BEFORE_DIRECTORY_SYNC, FAIL_NEXT_DIRECTORY_SYNC};
+        fn keep_failing(_: &std::path::Path) {
+            FAIL_NEXT_DIRECTORY_SYNC.set(true);
+            BEFORE_DIRECTORY_SYNC.set(Some(keep_failing));
+        }
+        let (mut host, asked, _root) = host();
+        let initial = host.listed("server-1").len();
+        BEFORE_DIRECTORY_SYNC.set(Some(keep_failing));
+        for _ in 0..3 {
+            assert!(matches!(
+                host.handle(send_text(&host, None, "First question")),
+                Err(Refusal::Send(SendError::Blocked(Blocked::Conversation(
+                    Refused::UnconfirmedBinding
+                ))))
+            ));
+            assert_eq!(host.listed("server-1").len(), initial + 1);
+        }
+        BEFORE_DIRECTORY_SYNC.set(None);
+        assert_eq!(count(&asked, "turn/start"), 0);
+        let pending = host.pending_starts["server-1"].clone();
+        assert_eq!(
+            host.handle(send_text(&host, None, "First question")),
+            Ok(Done::Shown(pending))
+        );
+        assert_eq!(host.listed("server-1").len(), initial + 1);
+        assert!(host.pending_starts.is_empty());
+        assert_eq!(count(&asked, "turn/start"), 1);
+    }
+
+    #[test]
+    fn a_cached_transcript_remains_readable_when_registration_cannot_save_the_index() {
+        let (mut host, _, _root) = host();
+        let Done::Shown(session) = host
+            .handle(send_text(&host, None, "First question"))
+            .unwrap()
+        else {
+            panic!("expected a conversation")
+        };
+        let open = Command::Open {
+            server: "server-1".into(),
+            session: Some(session.clone()),
+        };
+        let file = host.layout.base().join(super::super::conversations::FILE);
+        let backup = file.with_extension("saved");
+        std::fs::rename(&file, &backup).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        host.worker.revoke(&session);
+        assert_eq!(host.handle(open.clone()), Ok(Done::Shown(session.clone())));
+        let view = host.view("server-1", &session);
+        assert!(!view.items.is_empty() && !view.registered);
+        assert_eq!(view.read_only, Some(REOPEN_HISTORY));
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(backup, file).unwrap();
+        host.handle(open).unwrap();
+        assert!(host.view("server-1", &session).registered);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cached_history_stays_readable_without_authorizing_sends_during_a_flush_failure() {
+        use crate::config::store::FAIL_NEXT_DIRECTORY_SYNC;
+        let (mut host, _, _root) = host();
+        let Done::Shown(session) = host
+            .handle(send_text(&host, None, "First question"))
+            .unwrap()
+        else {
+            panic!("expected a conversation")
+        };
+        FAIL_NEXT_DIRECTORY_SYNC.set(true);
+        host.index = Index::load(host.layout.base()).unwrap();
+        let open = Command::Open {
+            server: "server-1".into(),
+            session: Some(session.clone()),
+        };
+        FAIL_NEXT_DIRECTORY_SYNC.set(true);
+        assert_eq!(host.handle(open.clone()), Ok(Done::Shown(session.clone())));
+        FAIL_NEXT_DIRECTORY_SYNC.set(true);
+        let view = host.view("server-1", &session);
+        assert!(!view.items.is_empty() && !view.registered);
+        assert_eq!(view.read_only, Some(RETRY_SYNC));
+        FAIL_NEXT_DIRECTORY_SYNC.set(true);
+        assert!(
+            host.handle(send_text(&host, Some(&session), "blocked"))
+                .is_err()
+        );
+        host.handle(open).unwrap();
+        assert!(host.view("server-1", &session).registered);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn opening_a_cached_transcript_registers_it_again_after_a_flush_recovers() {
+        use crate::config::store::FAIL_NEXT_DIRECTORY_SYNC;
+        let (mut host, _, _root) = host();
+        let Done::Shown(session) = host
+            .handle(send_text(&host, None, "First question"))
+            .unwrap()
+        else {
+            panic!("expected a conversation")
+        };
+        FAIL_NEXT_DIRECTORY_SYNC.set(true);
+        host.index = Index::load(host.layout.base()).unwrap();
+        FAIL_NEXT_DIRECTORY_SYNC.set(true);
+        host.refresh_session(&session);
+        FAIL_NEXT_DIRECTORY_SYNC.set(true);
+        for _ in 0..3 {
+            let view = host.view("server-1", &session);
+            assert!(!view.items.is_empty() && !view.registered);
+            assert_eq!(view.read_only, Some(RETRY_SYNC));
+            let _ = host.snapshot_views(None);
+            let _ = host.listed("server-1");
+        }
+        assert!(
+            FAIL_NEXT_DIRECTORY_SYNC.replace(false),
+            "display must never retry a folder flush"
+        );
+        host.handle(Command::Open {
+            server: "server-1".into(),
+            session: Some(session.clone()),
+        })
+        .unwrap();
+        assert!(host.view("server-1", &session).registered);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_published_but_unconfirmed_continue_keeps_the_retry_action_until_registration() {
+        let (mut host, asked, _root) = host();
+        let identity = host.target("server-1").unwrap().identity;
+        let session = host
+            .index
+            .start("server-1", &identity, "recipient-b", "Other AI", now())
+            .unwrap()
+            .session_id;
+        host.index.opened(&session, 3, None).unwrap();
+        host.handle(Command::Open {
+            server: "server-1".into(),
+            session: Some(session.clone()),
+        })
+        .unwrap();
+        let recipient = host.snapshot.recipient().to_owned();
+        crate::config::store::FAIL_NEXT_DIRECTORY_SYNC.set(true);
+        assert!(
+            host.index
+                .rebind(&session, &identity, &recipient, "Custom")
+                .is_err()
+        );
+        for _ in 0..2 {
+            let view = host.view("server-1", &session);
+            assert!(view.read_only.is_some() && !view.registered);
+            assert_eq!(view.other_provider.as_deref(), Some("Other AI"));
+        }
+        assert!(
+            host.handle(send_text(&host, Some(&session), "blocked"))
+                .is_err()
+        );
+        assert_eq!(count(&asked, "turn/start"), 0);
+        host.handle(Command::Continue {
+            server: "server-1".into(),
+            session: session.clone(),
+            expected: host.destination("").expected("server-1"),
+        })
+        .unwrap();
+        let view = host.view("server-1", &session);
+        assert!(view.registered && view.read_only.is_none() && view.other_provider.is_none());
+    }
+
     /// Continue with this provider (design: Recipient binding): a conversation bound to another
     /// provider is rebound to the current one only for the destination the panel showed, and is
     /// then registered and can be sent in. One of an earlier identity is never rebound.
@@ -1657,6 +2275,71 @@ pub(crate) mod tests {
             }),
             Err(Refusal::Index(_))
         ));
+    }
+
+    #[test]
+    fn a_failed_continue_preserves_the_provider_and_can_be_retried() {
+        let (mut host, _, _root) = host();
+        let identity = host.target("server-1").unwrap().identity;
+        let session = host
+            .index
+            .start("server-1", &identity, "recipient-b", "Other AI", now())
+            .unwrap()
+            .session_id;
+        host.index.opened(&session, 3, None).unwrap();
+        let first = std::cell::Cell::new(true);
+        let (mut host, asked) = restarted_with(
+            host,
+            Box::new(move |method, params| {
+                if method == "session/hydrate" {
+                    return kept("Earlier");
+                }
+                let mut response = faithful(method, params);
+                if method == "session/tool_list/get" && first.replace(false) {
+                    response["version"] = serde_json::json!(55);
+                }
+                response
+            }),
+        );
+        let open = Command::Open {
+            server: "server-1".into(),
+            session: Some(session.clone()),
+        };
+        let change = Command::Continue {
+            server: "server-1".into(),
+            session: session.clone(),
+            expected: host.destination("").expected("server-1"),
+        };
+        host.handle(open.clone()).unwrap();
+        assert!(matches!(host.handle(change.clone()), Err(Refusal::Open(_))));
+        let saved = Index::load(host.layout.base()).unwrap();
+        let original = saved.check(&session, &identity, "recipient-b").unwrap();
+        assert_eq!(original.provider, "Other AI");
+        assert_eq!(original.tool_list_version, Some(3));
+        host.handle(open.clone()).unwrap();
+        let view = host.view("server-1", &session);
+        assert_eq!(view.other_provider.as_deref(), Some("Other AI"));
+        assert!(view.read_only.is_some() && !view.registered);
+        assert_eq!(count(&asked, "peer/tools/register"), 0);
+
+        host.handle(change).unwrap();
+        let saved = Index::load(host.layout.base()).unwrap();
+        assert_eq!(
+            saved
+                .check(&session, &identity, host.snapshot.recipient())
+                .unwrap()
+                .provider,
+            "Custom"
+        );
+        host.worker.revoke(&session);
+        host.handle(open).unwrap();
+        let view = host.view("server-1", &session);
+        assert!(view.read_only.is_none() && view.registered);
+        assert_eq!(view.items.len(), 2);
+        assert_eq!(count(&asked, "session/hydrate"), 1);
+        assert_eq!(count(&asked, "session/tool_list/get"), 3);
+        assert_eq!(count(&asked, "peer/tools/register"), 2);
+        assert_eq!(count(&asked, "turn/start"), 0);
     }
 
     /// A host whose server connection holds the login `hunter2`.
@@ -2289,7 +2972,7 @@ pub(crate) mod tests {
             *host.worker().pool().host().executed.lock().unwrap(),
             ["uptime"]
         );
-        let answers = answers(&asked);
+        let answers = results(&asked);
         assert_eq!(answers.len(), 1);
         assert_eq!(answers[0]["data"]["exit_code"], 0);
         assert!(!answers[0].to_string().contains("marker-output"));
@@ -2390,7 +3073,7 @@ pub(crate) mod tests {
             checked,
         };
         assert_eq!(shown(&mut host, &session), unknown(Look::NotYet, false));
-        assert_eq!(answers(&asked)[0]["error"]["kind"], "outcome_unknown");
+        assert_eq!(results(&asked)[0]["error"]["kind"], "outcome_unknown");
         for (now, found) in [
             ("b\n", Found::Result),
             ("a\n", Found::Base),
@@ -2468,11 +3151,7 @@ pub(crate) mod tests {
             *runs.ready.lock().unwrap() = Some(Box::new(move || save(&settings)));
             approve(&mut host, &card);
             // The thread it runs on ends before anything else reads the configuration.
-            let until = Instant::now() + std::time::Duration::from_secs(10);
-            while answers(&asked).is_empty() && Instant::now() < until {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            assert_eq!(answers(&asked)[0]["error"]["kind"], kind.as_str(), "{name}");
+            assert_eq!(results(&asked)[0]["error"]["kind"], kind.as_str(), "{name}");
             assert!(runs.executed.lock().unwrap().is_empty(), "{name}");
             assert_eq!(shown(&mut host, &session), RunShown::NotRun(kind), "{name}");
         }
@@ -2598,7 +3277,7 @@ pub(crate) mod tests {
         shown(&mut host, &session);
         approve(&mut host, &card);
         assert_eq!(executed(&host), ["uptime"]);
-        assert_eq!(answers(&asked).len(), 1);
+        assert_eq!(results(&asked).len(), 1);
     }
 
     /// A proposal on a connected server, then another host key and the first again: withdrawn with
@@ -2711,25 +3390,20 @@ pub(crate) mod tests {
         })
     }
 
+    // Finishing a read or command need not mean the runtime has read its reply yet.
     fn results(asked: &Asked) -> Vec<Value> {
-        for _ in 0..200 {
-            if asked
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|(m, _)| m == "peer/tool/result")
-            {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        asked
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(m, _)| m == "peer/tool/result")
-            .map(|(_, params)| params.clone())
-            .collect()
+        until("the runtime receives a tool result", || {
+            count(asked, "peer/tool/result") > 0
+        });
+        answers(asked)
+    }
+
+    // The runtime records replies asynchronously. A previous call's cancellation can still
+    // be the latest reply when a new call is refused.
+    fn result_for(asked: &Asked, id: &str) -> Value {
+        let find = || answers(asked).into_iter().find(|r| r["call_id"] == id);
+        until(id, || find().is_some());
+        find().unwrap()
     }
 
     /// A conversation with a pending consent card, on a connected server.
@@ -2773,18 +3447,17 @@ pub(crate) mod tests {
             .collect()
     }
 
-    /// Slice 6 review 1, finding 1: a call's time runs from when its frame was decoded. Queued
-    /// 450 ms with a window of 42.25 s, it has 250 ms to read once the margins (12 s) and the
-    /// person's 30 s are kept; by the time it is handled that is gone, and it is refused unread.
-    /// Queued 200 ms, it is read and asked.
+    /// The 72 s window leaves 30 s to read from receipt after reserving 12 s for margins and
+    /// 30 s for consent. Leave the reader thread ample time on the successful path. The executor
+    /// tests the exact cutoff without scheduling a thread.
     #[test]
     fn time_a_call_spent_queued_counts_against_its_read() {
         use std::time::Duration;
         let (mut host, asked, _root, session, gate) = gated();
         let late = received_ago(
             read_call(&host, &session, 1),
-            Duration::from_millis(450),
-            42_250,
+            Duration::from_secs(31),
+            72_000,
         );
         host.on_event(late);
         host.finish_reads();
@@ -2793,8 +3466,8 @@ pub(crate) mod tests {
 
         let on_time = received_ago(
             read_call(&host, &session, 2),
-            Duration::from_millis(200),
-            42_250,
+            Duration::from_secs(10),
+            72_000,
         );
         host.on_event(on_time);
         host.finish_reads();
@@ -2806,17 +3479,13 @@ pub(crate) mod tests {
     /// tick in between; the clock is read after the checks that precede completion.
     #[test]
     fn a_result_taken_after_its_deadline_is_late_without_a_tick() {
-        use std::time::Duration;
         let (mut host, asked, _root, session, gate) = gated();
-        // 100 ms of its 60 s content deadline are left.
-        let ago = executor::READ_CONTENT - Duration::from_millis(100);
-        host.on_event(received_ago(read_call(&host, &session, 1), ago, 180_000));
-        super::super::reader::tests::until("the read is done", || {
-            host.worker().pool().ready() == 1
-        });
+        host.on_event(read_call(&host, &session, 1));
+        let done = host.worker.next_read().expect("the read finished");
         assert_eq!(gate.entered(), 1);
-        std::thread::sleep(Duration::from_millis(150));
-        host.finish_reads();
+        // Only completion is late. Scheduling the reader gets the full content window.
+        let late = done.ticket.deadline + std::time::Duration::from_secs(1);
+        host.on_read_done_with_clock(done, || late);
         assert_eq!(kinds(&asked), [serde_json::json!("timeout")]);
         assert!(host.view("server-1", &session).cards.is_empty());
     }
@@ -2919,8 +3588,8 @@ pub(crate) mod tests {
             );
             assert!(host.view("server-1", &new).cards.is_empty(), "{change}");
             assert_eq!(
-                kinds(&asked).last(),
-                Some(&serde_json::json!("not_connected"))
+                result_for(&asked, "call-2")["error"]["kind"],
+                "not_connected"
             );
 
             // A new generation that authenticated the old identity serves nothing either.
@@ -2975,7 +3644,6 @@ pub(crate) mod tests {
     /// answers the call without a card and without anything it read.
     #[test]
     fn a_read_finishing_after_a_saved_change_sends_nothing_it_read() {
-        use super::super::reader::tests::until;
         let (mut host, asked, _root) = host_with(Gate::default());
         host.handle(connected(&host, "server-1", 1)).unwrap();
         let Ok(Done::Shown(session)) = host.handle(send(&host, "server-1", None)) else {
@@ -3063,12 +3731,9 @@ pub(crate) mod tests {
                     .map(|(_, params)| params["decision"].clone())
                     .collect::<Vec<_>>()
             };
-            for _ in 0..200 {
-                if !decisions().is_empty() {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
+            until("the runtime receives the decision", || {
+                !decisions().is_empty()
+            });
             let expected = if changed { "deny" } else { "approve" };
             assert_eq!(decisions(), [serde_json::json!(expected)], "{changed}");
             assert!(host.view("server-1", &session).reruns.is_empty());
@@ -3274,24 +3939,7 @@ pub(crate) mod tests {
                 host.finish_reads();
             }
             let cards = host.view("server-1", &session).cards;
-            let sent = |call_id: &str| {
-                results(&asked)
-                    .into_iter()
-                    .find(|params| params["call_id"] == call_id)
-                    .map(|params| params.to_string())
-            };
-            // A result is written without waiting for the runtime to read it: wait for it to
-            // arrive (the Intel Mac runner was slow enough to look too early).
-            let arrived = |call_id: &str| {
-                (0..500)
-                    .find_map(|_| {
-                        sent(call_id).or_else(|| {
-                            std::thread::sleep(std::time::Duration::from_millis(10));
-                            None
-                        })
-                    })
-                    .unwrap_or_else(|| panic!("{call_id} was sent"))
-            };
+            let arrived = |id| result_for(&asked, id).to_string();
             let (processes, disks) = (arrived("call-1"), arrived("call-2"));
             assert!(processes.contains("user-1") && !processes.contains("1000"));
             assert!(processes.contains("systemd") && processes.contains("worker"));
@@ -3306,7 +3954,10 @@ pub(crate) mod tests {
             );
             assert!(disks.contains("path-1") && disks.contains("\"target\":\"/\""));
             // The listing asks; allowed, it is sent as previewed, names included.
-            assert!(sent("call-3").is_none(), "nothing sent before the decision");
+            assert!(
+                !answers(&asked).iter().any(|r| r["call_id"] == "call-3"),
+                "nothing sent before the decision"
+            );
             assert_eq!(cards.len(), 1);
             assert!(cards[0].content.contains("alice-notes.txt"));
             host.handle(Command::Decide {
@@ -3314,12 +3965,7 @@ pub(crate) mod tests {
                 allow: true,
             })
             .unwrap();
-            let listing = (0..200)
-                .find_map(|_| {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                    sent("call-3")
-                })
-                .expect("sent once allowed");
+            let listing = arrived("call-3");
             assert!(listing.contains("alice-notes.txt"), "{listing}");
         }
     }
@@ -3704,22 +4350,6 @@ pub(crate) mod tests {
             host.finish_reads();
             call_id
         };
-        // The mock runtime records results on a separate thread. A previous call's
-        // cancellation may still be the last result when a new call is refused.
-        let result_for = |id: &str| {
-            let until = Instant::now() + std::time::Duration::from_secs(5);
-            loop {
-                if let Some(result) = answers(&asked).into_iter().find(|r| r["call_id"] == id) {
-                    return result;
-                }
-                assert!(
-                    Instant::now() < until,
-                    "missing result for {id}: {:?}",
-                    answers(&asked)
-                );
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-        };
         let cards = |host: &Host<Runs>, session: &str| host.view(COMPUTER, session).runs.clone();
         let executed =
             |host: &Host<Runs>| host.worker().pool().host().executed.lock().unwrap().len();
@@ -3736,7 +4366,7 @@ pub(crate) mod tests {
         // Read-only: the card is gone, and its approval, however late, runs nothing.
         show(&mut host, false);
         assert!(cards(&host, &session).is_empty());
-        result_for(&card.call_id);
+        result_for(&asked, &card.call_id);
         assert_eq!(answers(&asked).len(), 1, "the card was answered");
         approve(&mut host, card);
         let reads = locals::tools(Place::Computer, false).unwrap();
@@ -3746,13 +4376,13 @@ pub(crate) mod tests {
         // The runtime asks for the tool all the same.
         let id = call(&mut host, &session);
         assert!(cards(&host, &session).is_empty());
-        assert_eq!(result_for(&id)["error"]["kind"], "not_permitted");
+        assert_eq!(result_for(&asked, &id)["error"]["kind"], "not_permitted");
         // Straight to what is new there: a conversation started in Read-only mode.
         let other = started(&mut host, COMPUTER);
         assert!(!registered(&asked).contains(&run));
         let id = call(&mut host, &other);
         assert!(cards(&host, &other).is_empty());
-        assert_eq!(result_for(&id)["error"]["kind"], "not_permitted");
+        assert_eq!(result_for(&asked, &id)["error"]["kind"], "not_permitted");
 
         // Read-write again: the old approval is still void, and a new request asks anew.
         show(&mut host, true);

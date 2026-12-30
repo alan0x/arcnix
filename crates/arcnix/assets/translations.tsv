@@ -2,6 +2,10 @@
 后台任务已停止	The background worker has stopped.
 请先连接原服务器再重试传输	Reconnect to the original server before retrying.
 配置读取失败，已禁止覆盖。请修复配置文件后重新启动。	The configuration could not be read. Repair it and restart before saving changes.
+保存过程中，文件位置发生变化。请重新加载后再修改。	The document location changed during saving. Reload before making changes.
+无法打开文件所在的文件夹进行同步	Cannot open the document folder for syncing
+文件已替换，但无法同步所在文件夹	The document was replaced but its folder could not be synced
+本地文件已更新，但无法同步所在文件夹。如果系统崩溃，此次更改可能会丢失。	A local file was updated, but its folder could not be synced. The change may be lost if the system crashes.
 保存失败: {e:#}	Could not save: {e:#}
 系统软件任务正在执行，请等待完成后切换服务器	Wait for the software operation to finish before switching servers.
 请先新建并选择服务器	Add and select a server first.
@@ -770,6 +774,7 @@ Shell 命令	Shell command
 自定义值	Custom
 日期格式	Date format
 更新检查间隔	Update check interval
+更新下载并发数	Parallel downloads per update
 有可用更新	Update available
 更新 Arcnix	Software update
 每 3 小时	Every 3 hours
@@ -874,7 +879,6 @@ SSH 保活	SSH keepalive
 稍后	Later
 
 服务器传输默认策略	Transfer defaults
-继承应用默认值	Inherit application default
 修改将保存在此服务器上并用于后续传输，正在进行的传输保持原有选择。	Changes are saved for this server and affect future transfers. Active transfers keep their current choices.
 该服务器的文件冲突处理已恢复为全局默认设置	File conflict handling for this server now inherits the application defaults
 关于	About
@@ -2015,13 +2019,13 @@ SIGKILL 会立即结束此进程，未保存的数据可能丢失。此进程的
 固定全屏状态条	Pin fullscreen bar
 Docker	Docker
 桌面设置	Desktop settings
-跟随应用	Follow application
+跟随应用	Follow app
 重新加载设置	Reload settings
 检测应用	Detect applications
 已保存到服务器	Saved on server
 检测到 Docker	Docker detected
 未检测到 Docker	Docker not detected
-为当前 SSH 用户保存到 ~/.arcnix/desktop/。选择自动配色会跟随客户端。其他服务器和用户各自保存设置。	Saved under ~/.arcnix/desktop/ for this SSH user. The Auto color scheme follows the client app. Other servers and users keep their own settings.
+为当前 SSH 用户保存到 ~/.arcnix/desktop/。配色方案选择“跟随应用”时，桌面使用应用当前的配色方案。其他服务器和用户各自保存设置。	Saved under ~/.arcnix/desktop/ for this SSH user. Choose “Follow app” to match the app’s color scheme. Other servers and users keep their own settings.
 容器	Containers
 卷	Volumes
 端口	Ports
@@ -2359,8 +2363,7 @@ Podman 无需后台守护进程即可运行 OCI 容器，也可以以普通用�
 创建替身	Make alias
 打开替身	Open alias
 压缩	Compress
-压缩为 ZIP	Compress as ZIP
-压缩为 tar.gz	Compress as tar.gz
+压缩为	Compress to
 解压	Extract
 文件操作已完成	File operation completed
 自定义文件夹…	Customize folder…
@@ -2707,7 +2710,6 @@ Player 无法识别受支持的视频格式	Player could not identify a supporte
 新建终端标签页时使用的 Shell。	Shell used when opening a new terminal tab.
 末尾	At the end
 当前标签之后	After current tab
-自动	Auto
 图标	Icons
 图标系列	Icon family
 图标底板	Tile background
@@ -2760,7 +2762,7 @@ Player 无法识别受支持的视频格式	Player could not identify a supporte
 日期与时间	Date & time
 界面语言	Interface language
 显示语言	Display language
-选择“自动”会跟随 Arcnix 应用的语言。此设置仅对当前桌面生效。	Auto follows the Arcnix app language. This setting applies only to this desktop.
+此设置仅对当前桌面生效。	This setting applies only to this desktop.
 服务器未安装选中的语言环境	The selected language is not installed on the server
 服务器的 LC_ALL 覆盖了默认语言。请移除该覆盖后再修改。	The server locale has an LC_ALL override. Remove it before changing the default language.
 无法读取服务器语言：{}	Cannot read the server locale: {}
@@ -2856,7 +2858,6 @@ Linux 目录	Linux directory
 默认音量	Default volume
 播放速度	Playback speed
 字体	Font family
-自动选择	Automatic
 系统等宽字体	System monospace
 以管理员身份复制以下项目。	Copy the following items as administrator.
 以管理员身份为以下项目制作副本。	Duplicate the following items as administrator.
@@ -3781,7 +3782,6 @@ Redis 未配置明文端口或 Unix 套接字	Redis has no configured plaintext 
 恢复窗口概览默认设置	Restore default window overview
 恢复程序坞默认图标	Restore default dock icons
 恢复状态栏默认设置	Restore status bar defaults
-跟随应用语言	Use application language
 恢复默认时间格式	Restore default time format
 使用应用的刷新间隔	Use application refresh interval
 恢复默认文件关联	Restore default file associations
@@ -4607,9 +4607,13 @@ Copilot 运行时还可能在内容发送给服务商之前隐藏较长的十六
 还没有与这台电脑的对话。	No conversations with this computer yet.
 还没有与此 WSL 发行版的对话。	No conversations with this WSL distribution yet.
 此对话的部分较早消息过长，无法再次显示。	Some earlier messages of this conversation are too long to show again.
-无法加载此对话的较早消息。	The earlier messages of this conversation could not be loaded.
+无法加载此对话的较早消息。请重新打开此对话以重试。	The earlier messages of this conversation could not be loaded. Reopen the conversation to try again.
 此对话属于该服务器之前的身份，作为只读记录保留。	This conversation belongs to the server's previous identity. It is kept as read-only history.
 此对话绑定到另一个服务商。请先选择继续使用此服务商。	This conversation is bound to another provider. Continue with this provider first.
+磁盘上的对话索引已变化。请重启 Copilot 以重新加载。	The conversation index changed on disk. Restart the copilot to reload it.
+此对话为只读。请从历史记录中重新打开以重试。	This conversation is read-only. Reopen it from History to retry.
+无法同步此对话。请从历史记录中重新打开以重试。	The conversation could not be synced. Reopen it from History to retry.
+无法确认此对话的服务商已保存。请重试后再发送。	The conversation provider could not be saved reliably. Try again before sending.
 此对话不在 Copilot 的索引中。	This conversation is not in the copilot's index.
 继续使用此服务商	Continue with this provider
 要用 {provider} 继续此对话吗？发送下一条消息时，它的全部历史都会发往该服务商，包括 {count} 个工具结果和所有摘要。	Continue this conversation with {provider}? With your next message, its whole history goes there, including {count} tool results and any summaries.
@@ -4950,7 +4954,7 @@ Arcnix 之外	Outside Arcnix
 安装给	Installed for
 可用范围	Availability
 仅列出为此账号找到的应用。系统软件包、项目和容器未加载。	Only applications found for this account are listed. System packages, projects and containers were not loaded.
-x86-64 或 ARM64 Linux，glibc {glibc} 或更高版本，以及 {space} MB 可用空间。	Linux on x86-64 or ARM64 with glibc {glibc} or later, and {space} MB of free space.
+x86-64 或 ARM64 Linux，glibc {glibc} 或更高版本，以及 {space} KiB 可用空间。	Linux on x86-64 or ARM64 with glibc {glibc} or later, and {space} KiB of free space.
 以下程序：curl 或 wget，以及 tar 和 xz。	These programs: curl or wget, tar and xz.
 以下程序：curl 或 wget，以及 tar 和 gzip。	These programs: curl or wget, tar and gzip.
 以下程序：curl 或 wget，以及 tar、gzip 和 xz。	These programs: curl or wget, tar, gzip and xz.

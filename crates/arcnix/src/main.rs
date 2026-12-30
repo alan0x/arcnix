@@ -2738,7 +2738,7 @@ fn try_main(arguments: Vec<String>) -> std::result::Result<(), Box<dyn std::erro
         diagnostic,
         writable,
     } = store.load_for_startup();
-    crash_report::set_language(config.settings.language);
+    crash_report::set_language(config.settings.resolved_language());
     if health_marker.is_some() && !writable {
         return Err("Updated application could not load the saved configuration".into());
     }
@@ -2752,7 +2752,7 @@ fn try_main(arguments: Vec<String>) -> std::result::Result<(), Box<dyn std::erro
     let window = WindowApp::new();
     window.renderer().enable_local_media();
     let scope = window.app().scope();
-    i18n::init(scope, config.settings.language);
+    i18n::init(scope, config.settings.resolved_language());
     let mut initial = State::new(config, local_display(&path), String::new());
     initial.settings.config_diagnostic = diagnostic;
     let state = scope.cage(initial);
@@ -2828,6 +2828,11 @@ fn try_main(arguments: Vec<String>) -> std::result::Result<(), Box<dyn std::erro
             polling.transfer_tick();
             preferences_ui::tick(&polling);
             updates_ui::tick(&polling);
+            if arcnix_core::config::store::take_durability_warning() {
+                polling.error(i18n::translate(
+                    "A local file was updated, but its folder could not be synced. The change may be lost if the system crashes.",
+                ));
+            }
         }
     })?;
     // Locale bindings patch the existing document. Remounting it would retire

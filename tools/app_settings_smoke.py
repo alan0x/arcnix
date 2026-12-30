@@ -46,7 +46,10 @@ def check_windows_ssh_profile(out):
 
 
 def check_short_app_drawers(out):
-    with Desktop(out, None) as app:
+    config = dict(version=1, config=dict(groups=[], servers=[], trusted_hosts=[], settings=dict(
+        language='English', default_ssh_import_prompt_seen=True,
+        show_hidden_files=True, resource_interval_seconds=3)))
+    with Desktop(out, config) as app:
         page = app.page
         page.emulate_media(reduced_motion='reduce')
         page.get_by_role('button', name='Try the local desktop', exact=True).click()
@@ -158,7 +161,7 @@ def main():
                 menu = page.locator('.file-context-menu:visible')
                 expect(menu.get_by_role('button', name='Open folder', exact=True)).to_have_count(0)
                 menu.get_by_role('button', name='Open in', exact=True).hover()
-                expect(menu.locator('.file-open-submenu button')).to_have_text(
+                expect(menu.locator('.file-open-submenu:visible button')).to_have_text(
                     ['New tab', 'New window', 'New Terminal tab', 'New Terminal window'])
                 app.open_in(destination)
                 active = page.locator('.desktop-window.app-terminal.active')
@@ -224,6 +227,7 @@ def main():
                     surface.locator('.xterm-screen').click(position={'x': 12, 'y': 10})
                     expect(selected).to_have_count(0)
             choose('Font size', '18 px')
+            expect(dialog.get_by_role('combobox', name='Font family', exact=True)).to_have_text('Default')
             choose('Font family', 'Consolas')
             dialog.get_by_role('radio', name='Underline', exact=True).check()
             dialog.get_by_role('radio', name='Off', exact=True).check()

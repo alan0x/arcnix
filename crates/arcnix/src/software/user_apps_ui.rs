@@ -324,7 +324,7 @@ fn requirements(s: &State) -> Vec<String> {
     let Some(needs) = found.and_then(|found| found.requirements()) else {
         return Vec::new();
     };
-    let ((major, minor), space) = (needs.glibc, needs.space());
+    let ((major, minor), space) = (needs.glibc, needs.space_kib);
     let tools = match needs.tools {
         ["tar", "xz"] => "These programs: curl or wget, tar and xz.",
         ["tar", "gzip"] => "These programs: curl or wget, tar and gzip.",
@@ -332,7 +332,7 @@ fn requirements(s: &State) -> Vec<String> {
     };
     vec![
         format!(
-            "Linux on x86-64 or ARM64 with glibc {major}.{minor} or later, and {space} MB of free space."
+            "Linux on x86-64 or ARM64 with glibc {major}.{minor} or later, and {space} KiB of free space."
         ),
         tools.into(),
     ]
@@ -561,14 +561,18 @@ pub(crate) mod tests {
             (
                 false,
                 true,
-                ["glibc 2.35 ", " 100 MB ", ": curl or wget, tar and xz."],
+                ["glibc 2.35 ", " 100000 KiB ", ": curl or wget, tar and xz."],
             ),
             (
                 false,
                 false,
-                ["glibc 2.38 ", " 700 MB ", "tar, gzip and xz."],
+                ["glibc 2.38 ", " 700000 KiB ", "tar, gzip and xz."],
             ),
-            (true, false, ["glibc 2.38 ", " 600 MB ", "tar and gzip."]),
+            (
+                true,
+                false,
+                ["glibc 2.38 ", " 600000 KiB ", "tar and gzip."],
+            ),
         ] {
             let said = requirements(&state(found(octoscode, octos))).join(" ");
             for part in wanted {
@@ -915,6 +919,6 @@ pub(crate) mod tests {
             assert_ne!(chinese, text, "not translated");
         }
         let requirements = crate::i18n::translate_for(&shown[1], Language::SimplifiedChinese);
-        assert!(requirements.contains("glibc 2.38 ") && requirements.contains("700 MB"));
+        assert!(requirements.contains("glibc 2.38 ") && requirements.contains("700000 KiB"));
     }
 }

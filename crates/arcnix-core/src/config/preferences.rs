@@ -141,16 +141,22 @@ impl Default for FileLocations {
 pub struct UpdateSettings {
     pub automatic_checks: bool,
     pub automatic_download: bool,
+    pub download_concurrency: u8,
     pub install_when_idle: bool,
     pub interval_hours: u16,
     pub last_check: Option<u64>,
 }
+impl UpdateSettings {
+    pub const MAX_DOWNLOAD_CONCURRENCY: u8 = 20;
+}
+
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct StoredUpdateSettings {
     automatic_checks: Option<bool>,
     #[serde(alias = "automatic_install")]
     automatic_download: Option<bool>,
+    download_concurrency: Option<u8>,
     install_when_idle: bool,
     interval_hours: Option<u16>,
     interval_days: Option<u8>,
@@ -165,6 +171,10 @@ impl From<StoredUpdateSettings> for UpdateSettings {
             automatic_download: old
                 .automatic_download
                 .unwrap_or(defaults.automatic_download),
+            download_concurrency: old
+                .download_concurrency
+                .unwrap_or(defaults.download_concurrency)
+                .clamp(1, Self::MAX_DOWNLOAD_CONCURRENCY),
             install_when_idle: old.install_when_idle,
             interval_hours: old
                 .interval_hours
@@ -180,6 +190,7 @@ impl Default for UpdateSettings {
         Self {
             automatic_checks: true,
             automatic_download: true,
+            download_concurrency: 5,
             install_when_idle: false,
             interval_hours: 6,
             last_check: None,
@@ -194,6 +205,16 @@ mod update_tests {
     use super::UpdateSettings;
 
     #[test]
+    fn download_concurrency_defaults_to_five_and_stays_in_range() {
+        assert_eq!(UpdateSettings::default().download_concurrency, 5);
+        for (stored, expected) in [(0, 1), (1, 1), (7, 7), (20, 20), (21, 20)] {
+            let settings: UpdateSettings =
+                from_value(json!({"download_concurrency": stored})).unwrap();
+            assert_eq!(settings.download_concurrency, expected);
+        }
+    }
+
+    #[test]
     fn new_settings_require_confirmation_and_legacy_intervals_survive() {
         let fresh: UpdateSettings = from_value(json!({})).unwrap();
         assert!(fresh.automatic_checks && fresh.automatic_download && !fresh.install_when_idle);
@@ -203,6 +224,7 @@ mod update_tests {
                 "automatic_install": true, "interval_days": days, "last_check": 123}))
             .unwrap();
             assert_eq!((old.interval_hours, old.last_check), (hours, Some(123)));
+            assert_eq!(old.download_concurrency, 5);
             assert!(!old.automatic_checks && old.automatic_download && !old.install_when_idle);
             assert!(to_value(old).unwrap().get("interval_days").is_none());
         }

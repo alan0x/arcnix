@@ -1502,7 +1502,7 @@ fn default_ssh_import_dialog(ui: Ui) -> impl Widget {
             text()
                 .class("dialog-description ssh-import-intro")
                 .content(state.map(|s| {
-                    let language = s.config.settings.language;
+                    let language = s.config.settings.resolved_language();
                     let intro = if s
                         .default_ssh_import
                         .as_ref()

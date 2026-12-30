@@ -2408,6 +2408,24 @@ mod tests {
         frame
     }
 
+    #[test]
+    fn queued_content_read_must_start_before_its_deadline() {
+        let rig = rig();
+        let received = Instant::now();
+        // A 42.25 s window leaves 250 ms to read, including time in the queue.
+        let deadline = received + Duration::from_millis(250);
+        let call = || windowed(read_frame("S"), 42_250);
+        let before = deadline - Duration::from_millis(1);
+        let Admitted::Read(ticket) = rig.executor.admit(G, &call(), received, before) else {
+            panic!("expected admission just before the deadline")
+        };
+        assert_eq!(ticket.deadline, deadline);
+        assert_eq!(
+            rig.executor.admit(G, &call(), received, deadline).handled(),
+            Some(Handled::Answered(Some(Kind::InsufficientTime)))
+        );
+    }
+
     /// D3 and D4: a read's deadline is absolute from the call's receipt. A metadata read gets 30
     /// seconds; a content read 60, but never so long that less than 30 seconds are left for the
     /// person, and is refused unread when even that is gone. A result at or past the deadline is
@@ -2484,9 +2502,10 @@ mod tests {
     fn a_stale_clock_cannot_publish_a_late_result() {
         let rig = rig();
         for result in [read_value(), Err(Kind::Failed)] {
-            let stale = Instant::now();
-            // Received so that 30 ms of its 30 s metadata deadline are left.
-            let received = stale - (READ_METADATA - Duration::from_millis(30));
+            // Admission saw a second left, but the deadline has already passed at completion.
+            let deadline = Instant::now() - Duration::from_secs(1);
+            let stale = deadline - Duration::from_secs(1);
+            let received = deadline - READ_METADATA;
             let frame = frame("S", DISKS, json!({}));
             rig.sink
                 .pending
@@ -2496,7 +2515,7 @@ mod tests {
             let Admitted::Read(ticket) = rig.executor.admit(G, &frame, received, stale) else {
                 panic!("admitted")
             };
-            std::thread::sleep(Duration::from_millis(50));
+            assert_eq!(ticket.deadline, deadline);
             assert_eq!(
                 rig.executor.complete(&ticket, result, stale),
                 Handled::Answered(Some(Kind::Timeout))

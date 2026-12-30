@@ -18,7 +18,7 @@ Rust 依赖的版本和 Git 来源统一在根 `Cargo.toml` 中声明。直接�
 
 ## 项目图标
 
-图标源文件为 [`arcnix.svg`](../../crates/arcnix/assets/arcnix.svg)，画布为 **512×512**，背景完全透明。四条单层服务器分别倾斜 ±45° 围成菱形，连接中央汇聚节点，表达多台服务器的统一管理。导航栏随主题使用同源的 `arcnix-dark.svg`／`arcnix-light.svg`，Windows 程序文件、窗口与任务栏使用通用蓝绿色版本的多尺寸 ICO。
+图标源文件为 [`arcnix.svg`](../../crates/arcnix/assets/arcnix.svg)，画布为 **512×512**，背景完全透明。造型由逆时针旋转 90° 的字母 **C**（折角战角与额心 V 型棱甲）与上下颠倒的字母 **A**（头骨、双耳、负空间牛眼与六边形赤红牛吻）组合形变为牛头徽标。导航栏随主题使用同源的 `arcnix-dark.svg`／`arcnix-light.svg`，Windows 程序文件、窗口与任务栏使用通用配色的多尺寸 ICO。
 
 修改 SVG 后运行 `python tools/generate_app_icon.py` 更新深浅主题 SVG、PNG 预览与 ICO（需要 `CairoSVG` 和 `Pillow`）；常规 Cargo 构建使用已生成的 ICO，无需 Python。
 
@@ -75,7 +75,7 @@ cargo run --locked -p arcnix --bin arcnix -- --config ./my-config.json
 
 调试构建可在具有图形会话、Node.js 22+ 和 Paramiko 的 Ubuntu 上运行 `python tools/ubuntu_browser_smoke.py --exe target/debug/arcnix`。脚本使用独立配置与回环 SSH/HTTP/TLS fixture，验证桌面图标、连接保持、远端名称与资源、证书错误、标签页、遮挡和服务器 cookie 隔离；有效 HTTPS 使用 `example.com`。默认验证 X11 与 Wayland，也可用 `--backend x11` 或 `--backend wayland` 指定当前可用的显示后端。结果保存在 `artifacts/ubuntu-issues/runtime`。
 
-界面和状态逻辑由 Rust 编写，Glory Wry 使用系统 WebView 作为桌面渲染宿主；无需 Web 服务器或远程 Agent。Glory 来自 `glory-rs/glory` 的 `main` 分支，SSH2 来自 `glory-rs/ssh2-rs` 的 `master` 分支，具体提交由 `Cargo.lock` 锁定。Sapid 和 Kartis 使用 `0.13.0`。无需另外检出这两个仓库。
+界面和状态逻辑由 Rust 编写。Glory Wry 使用系统 WebView 渲染桌面界面，无需 Web 服务器或远程 Agent。Cargo 从 crates.io 获取 Glory、Sapid 和 Kartis，从 `glory-rs/ssh2-rs` 的 `master` 分支获取 SSH2。具体版本和 SSH2 提交由 `Cargo.lock` 锁定，无需另外检出仓库。
 
 ### 发布版本中的 Copilot
 
@@ -337,7 +337,7 @@ Octoscode 是一个带终端界面的独立编程代理。Copilot 属于 Arcnix�
 - **已有的记录。**只有当记录是此账号的文件，由 Arcnix 为此账号和 `RELEASES` 中的软件包写入，且对应程序已不存在时，才会被替换。脚本通过摘要逐字节比较。其他任何内容都会保持原样，并在下载之前停止安装：损坏或空的记录、更新的格式或版本、其他账号的记录、链接、文件夹。通往记录的文件夹如果是链接、不是文件夹、属于其他账号或对所有人开放，也会停止安装。应用中心事先就能知道其中大部分情况，此时不提供安装（`Refusal::Records`）。如果撤回安装时无法放回旧记录，旧记录会被保留，脚本会说明其位置。
 - **一次只允许一个安装。**记录旁的 `lock` 目录阻止同时安装。强制终止可能留下锁和部分文件。请先检查正在运行的操作、文件和记录，处理未完成的事务。只有确认锁已失效且目录为空时才可移除，不能仅凭时间判断。
 - **不替换旧的 Octos。**如果检查表明 Octos 过旧，在服务器上解决之前不会提供安装。
-- **要求。**Octos 需要 glibc 2.38（Ubuntu 24.04、Debian 13），仅缺少 Octoscode 时需要 2.35；同时安装两者需要 700 MB 可用空间，仅安装 Octos 需要 600 MB，仅安装 Octoscode 需要 100 MB；curl 或 wget、tar，安装 Octos 需要 gzip，安装 Octoscode 需要 xz。页面和脚本使用同一份要求（`Requirements`）。对于较旧的系统、musl 和其他处理器，对话框会说明原因。
+- **要求。**Octos 需要 glibc 2.38（Ubuntu 24.04、Debian 13），仅缺少 Octoscode 时需要 2.35；同时安装两者需要 700,000 KiB 可用空间，仅安装 Octos 需要 600,000 KiB，仅安装 Octoscode 需要 100,000 KiB；curl 或 wget、tar，安装 Octos 需要 gzip，安装 Octoscode 需要 xz。页面和脚本使用同一份要求（`Requirements`）。对于较旧的系统、musl 和其他处理器，对话框会说明原因。
 - **新版本。**见下文。新增软件包时还需注意一点：如果新的 Octoscode 需要更新的 Octos，请提高 `OLDEST_OCTOS`。
 - **移除。**Arcnix 只提供已核实的 Octoscode 移除操作，见下文。
 
@@ -494,7 +494,7 @@ cargo test --locked -p arcnix --features copilot-preview the_thread_binds_messag
 5. 底部在“传输／操作日志”标签间切换，可收起。传输队列支持进度、取消、重试、批量重试和状态筛选。暂停会阻止后续任务开始，当前任务继续运行。服务器资源统一在顶部“资源概览”查看。
 6. 拖动文件双栏之间的细分隔条调整宽度，松开后保存到当前服务器的本地配置；不同服务器使用各自比例，重启后恢复。窗口变窄时临时保证最小栏宽，不修改保存的比例。分隔条可通过 Tab 聚焦，上／下方向键调整，Home 恢复均分。
 
-服务器 Files 窗口中，“压缩为 ZIP”和“压缩为 tar.gz”将所选项目压缩到当前目录，“解压”将选中的一个 `.zip`、`.tar`、`.tar.gz` 或 `.tgz` 文件解压到当前目录。两者都以 SSH 用户身份通过文件辅助程序（Python 3）在服务器上运行，数据不经过 Arcnix。辅助程序的压缩代码放在私有、校验摘要的请求文件中发送，使 SSH 命令保持在 32 KiB 以内。解压前检查每个条目：拒绝绝对路径、`..`、指向发布目录外的链接（会沿压缩包内的链接解析，链式链接无法越界；单个顶层文件夹直接发布时也不能指向其上一级）、被用作目录的链接、硬链接、设备文件、重复条目、加密的 ZIP 条目，以及超过剩余空间的压缩包；`tar -C dir .` 生成的 `./` 根条目会被跳过。条目写入私有暂存目录，不跟随链接、不恢复属主，去掉特殊权限位并应用 umask。只有一个顶层文件夹或文件时直接发布该项目，否则放入以压缩包命名的文件夹，并使用不重名的名称（`名称 (1)`）。权限不足时可改用管理员身份重试，通过 sudo 运行相同代码并把结果交给 SSH 用户。辅助程序无法启动时（没有 Python 3、Python 版本过旧、账户不允许执行命令或登录 shell 不兼容），ZIP 的压缩和解压在 Arcnix 中通过 SFTP 完成（拒绝链接）；tar.gz 需要 Python 3。辅助程序会发送心跳，连接断开时随即停止；单次操作最长一小时。该操作在文件工作线程中运行，暂不显示进度。
+服务器 Files 窗口中，可从“压缩为”子菜单选择 ZIP 或 tar.gz，将所选项目压缩到当前目录。仅选中一个支持的压缩包时才显示“解压”，可将所选的 `.zip`、`.tar`、`.tar.gz` 或 `.tgz` 文件解压到当前目录。两者都以 SSH 用户身份通过文件辅助程序（Python 3）在服务器上运行，数据不经过 Arcnix。辅助程序的压缩代码放在私有、校验摘要的请求文件中发送，使 SSH 命令保持在 32 KiB 以内。解压前检查每个条目：拒绝绝对路径、`..`、指向发布目录外的链接（会沿压缩包内的链接解析，链式链接无法越界；单个顶层文件夹直接发布时也不能指向其上一级）、被用作目录的链接、硬链接、设备文件、重复条目、加密的 ZIP 条目，以及超过剩余空间的压缩包；`tar -C dir .` 生成的 `./` 根条目会被跳过。条目写入私有暂存目录，不跟随链接、不恢复属主，去掉特殊权限位并应用 umask。只有一个顶层文件夹或文件时直接发布该项目，否则放入以压缩包命名的文件夹，并使用不重名的名称（`名称 (1)`）。权限不足时可改用管理员身份重试，通过 sudo 运行相同代码并把结果交给 SSH 用户。辅助程序无法启动时（没有 Python 3、Python 版本过旧、账户不允许执行命令或登录 shell 不兼容），ZIP 的压缩和解压在 Arcnix 中通过 SFTP 完成（拒绝链接）；tar.gz 需要 Python 3。辅助程序会发送心跳，连接断开时随即停止；单次操作最长一小时。该操作在文件工作线程中运行，暂不显示进度。
 
 新建／编辑站点保存后，侧栏自动展开其所属分组并清空搜索，保证该站点可见；从某个分组中新建时默认继承该组。创建其他站点不会中断已有的 SSH 会话。
 
@@ -510,7 +510,7 @@ cargo test --locked -p arcnix --features copilot-preview the_thread_binds_messag
 
 左侧底部 **Settings** 打开独立设置页：
 
-- **General / Language**：英语／简体中文，实时切换。
+- **General / Language**：可选**跟随系统**、**英语**（默认）或**简体中文**，切换后立即生效。跟随系统会在启动时读取本机显示语言，中文环境使用简体中文，其他环境使用英语。
 - **General / Theme**：Follow system（跟随系统，默认）／Dark／Light，实时应用。跟随系统时，系统深浅主题变化会自动更新界面、图标及终端配色；已有配置中明确保存的 Dark／Light 选择继续保留。
 - **Files / Hidden files**：统一切换所有文件夹中的隐藏项，包括点号开头的文件及文件夹，以及 Windows 本机带有隐藏属性的项目。
 - **Monitoring / Resource refresh interval**：3／5／10／30 秒，仅在资源页打开时自动采集。
@@ -738,7 +738,7 @@ Linux SSH 桌面按数据的共享范围和用途选择目录。桌面配置的�
 
 **Desktop** 将图标流向、起始方向、大小及主文件夹和回收站开关保存在 `preferences/desktop.json` 的 `layout`。在 **Settings → Dock** 可设置 Dock 的位置、样式、图标大小、时钟及固定快捷方式。右键 Dock 中的 Settings 图标可以直达 Dock 设置。文件类应用的 Dock 菜单列出已打开的窗口或文档，选中条目即可恢复对应窗口。「应用窗口总览」默认开启。单击后台应用的 Dock 图标会切换到该应用；单击当前活跃应用的 Dock 图标，可平铺该应用的所有窗口，包括最小化窗口。点选窗口或用方向键和 Enter 选择；按 Esc、点空白处或关闭按钮可退出。窗口保留原有大小和位置。Dock 设置保存在 `apps/dock.json`。从同一 SSH 桌面的 Files 拖到桌面时，默认或按 Shift 移动，Ctrl 复制，Alt 或 Ctrl+Shift 在远端 `Desktop` 目录创建符号链接。复制和移动继续使用 Files 的文件操作及冲突处理。
 
-桌面 **Region & language** 将界面语言保存在远端 `~/.arcnix/desktop/system.json`，缺失时使用客户端语言。数字和文件大小格式沿用客户端偏好。**Date & time** 仅在识别到系统的时区名称时提供时区选择，在 systemd 上通过 `timedatectl set-timezone` 保存，在其他 Linux 上更新系统时区链接及已有的兼容文件。修改系统时区需要 root 或可非交互使用的 sudo。12／24 小时制可在 **Date & time** 设置。Dock 位于左侧或右侧时，**Dock clock** 可设置星期、日期和秒数。时钟的显示选项保存在 `system.json` 的 `clock` 中。客户端的更新检查位于主设置的 **Updates**。
+桌面 **Region & language** 将界面语言保存在远端 `~/.arcnix/desktop/system.json`，选择**跟随应用**或未设置时，使用 Arcnix 当前的界面语言。数字和文件大小格式沿用客户端偏好。**Date & time** 仅在识别到系统的时区名称时提供时区选择，在 systemd 上通过 `timedatectl set-timezone` 保存，在其他 Linux 上更新系统时区链接及已有的兼容文件。修改系统时区需要 root 或可非交互使用的 sudo。12／24 小时制可在 **Date & time** 设置。Dock 位于左侧或右侧时，**Dock clock** 可设置星期、日期和秒数。时钟的显示选项保存在 `system.json` 的 `clock` 中。客户端的更新检查位于主设置的 **Updates**。
 
 **Image Viewer** 是 PNG、JPEG、WebP、GIF、BMP、AVIF 和 SVG 的建议默认应用。可以从 Files 双击图片，或在查看器中选择「打开图片」。单张上限为 8 MiB。左右方向键切换同目录图片，滚轮缩放，放大后可以拖动。按 0 适应窗口，按 1 恢复实际大小，R 和 Shift+R 分别向右和向左旋转。按 F 在 Desktop 区域内全屏查看，点击退出全屏按钮或按 Esc 可恢复原窗口。
 

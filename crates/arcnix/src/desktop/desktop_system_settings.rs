@@ -20,7 +20,7 @@ pub(crate) struct TimeZoneState {
 pub(crate) fn language(s: &State) -> Language {
     server_apps_ui::current(s)
         .language
-        .unwrap_or(s.config.settings.language)
+        .unwrap_or_else(|| s.config.settings.resolved_language())
 }
 
 impl Ui {
@@ -128,7 +128,7 @@ pub(crate) fn region(ui: Ui) -> impl Widget {
                     true,
                     ("Display language", settings::ControlStyle::Dropdown),
                     [
-                        (None, "Auto"),
+                        (None, "Follow app"),
                         (Some(Language::English), "English"),
                         (Some(Language::SimplifiedChinese), "简体中文"),
                     ],
@@ -137,9 +137,9 @@ pub(crate) fn region(ui: Ui) -> impl Widget {
                     Ui::change_desktop_language,
                 ),
             ),
-            text().class("subtle").content(i18n::bind(
-                "Auto follows the Arcnix app language. This setting applies only to this desktop.",
-            )),
+            text()
+                .class("subtle")
+                .content(i18n::bind("This setting applies only to this desktop.")),
         )),
         col()
             .class("desktop-settings-group")

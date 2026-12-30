@@ -786,7 +786,7 @@ check
 {download}size={space}
 for name in $old; do size=$((size + $(wc -c <"$app/$name") / 1024 + 1)); done
 free=$(df -Pk "$HOME" | awk 'NR == 2 { print $4 }')
-[ "$free" -ge "$size" ] || fail "$((size / 1000)) MB of free space is needed"
+[ "$free" -ge "$size" ] || fail "$size KiB of free space is needed"
 
 # Writes what the rest of this prints into the new file $1 of this change, and never into one that is
 # there.
@@ -1131,7 +1131,7 @@ impl Change {
             .collect();
         let needs = from.component.requirements();
         // For the copies, their own size is added on the server.
-        let space = if to.is_some() { needs.space } else { 1000 };
+        let space = if to.is_some() { needs.space_kib } else { 1000 };
         let folders = [records::folders(), from.component.folders()].concat();
         let (archive_file, unpacking) = match (to, from.component) {
             (None, _) => ("none", ""),
@@ -2275,7 +2275,7 @@ fi"#,
                 "df",
                 "echo Filesystem; echo 'disk 9 9 99999 1% /'",
                 1,
-                "100 MB of free space is needed",
+                "100001 KiB of free space is needed",
             ),
             ("curl", "kill -TERM $PPID", 143, "Downloading"),
             ("curl", "kill -HUP $PPID; exit 1", 129, "Downloading"),
