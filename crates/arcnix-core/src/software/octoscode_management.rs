@@ -36,6 +36,10 @@
 //!   each file, everything there is of it is compared first, and if anything differs that file is
 //!   left as it is. A recovery, which comes later and knows less, compares everything there is and
 //!   changes nothing at all if anything differs. It can be repeated, and be cut off itself.
+//! - In its folder, each thing has one place, one kind and the steps at which it can be there, and
+//!   its contents are known, or how they begin where it was cut off while writing. Anything else is
+//!   somebody's: then nothing is cleared. What is cleared goes file by file, each looked at once
+//!   more, and a folder only when it is empty.
 //! - The copies and the journal go only once the account was seen to be as it was before, or as the
 //!   whole change leaves it. Otherwise all of it stays, and the person is told what differs.
 //! - What the server's files say never becomes part of a script: the journal of a change counts
@@ -286,6 +290,9 @@ new_files() {
     cat <<'END'
 {new_files}END
 }
+old_digests=$(old_files) new_digests=$(new_files)
+line_break='
+'
 # What is wrong with the folders on the way to the records and to the programs, if anything: each has
 # to be there, a plain folder of this account, and not open to everyone. Through a link, the same
 # path would be of other files.
@@ -309,6 +316,16 @@ check_folders() {
     fault=$(folders_fault)
     [ -z "$fault" ] || fail "$fault. It has to be a plain folder of this account"
 }
+# The record of the new version, and the journal of this change at the step $1: how far it came, for
+# finishing it if it is cut off. Nothing in them is secret.
+new_record() {
+    cat <<END
+{new_record}END
+}
+entry() {
+    cat <<END
+{entry}END
+}
 {record_sum}# The same, if it is named $2.
 named_sum() { grep -qxF "  \"install_id\": \"$2\"," "$1" 2>/dev/null && record_sum "$1"; }
 # Whether $1 is this account's record of the very installation you read about, or of the new one that
@@ -317,8 +334,9 @@ is_record() { [ "$(named_sum "$1" "$installed")" = {record} ]; }
 is_new_record() { [ "$(named_sum "$1" "$install_id")" = {new_record_sum} ]; }
 # Whether $1 is a plain file of this account with the contents that the file $2 was installed with,
 # or that it has in the new version.
-is_old() { sum=$(sum_of "$1") && old_files | grep -qxF "$sum  $2"; }
-is_new() { sum=$(sum_of "$1") && new_files | grep -qxF "$sum  $2"; }
+is_old() { sum=$(sum_of "$1") && has_line "$old_digests" "$sum  $2"; }
+is_new() { sum=$(sum_of "$1") && has_line "$new_digests" "$sum  $2"; }
+has_line() { case $line_break$1$line_break in *"$line_break$2$line_break"*) ;; *) return 1 ;; esac; }
 sum_of() {
     if [ -L "$1" ] || [ ! -f "$1" ] || [ ! -O "$1" ]; then return 1; fi
     sum=$(sha256sum <"$1") || return 1
@@ -337,9 +355,12 @@ take() {
 # Copies $1 to $2, which is there only once it is whole and $3 says so of it. Not a second name: what
 # is written into the one does not change the other.
 copy() {
-    rm -f "$change/copy"
+    drop copy || return 1
     cp -p "$1" "$change/copy" && settle "$change/copy" && "$3" "$change/copy" "$4" &&
-        ln -T "$change/copy" "$2" && rm -f "$change/copy"
+        ln -T "$change/copy" "$2"
+    copied=$?
+    rm -f "${change:?}/copy"
+    return "$copied"
 }
 # Whether nothing runs these programs. A program goes on with the files it was started from, so one
 # that runs now would be of another version than the rest.
@@ -420,43 +441,113 @@ finish() {
 }
 # Each faults_* tells what is not as it should be, one in a line, and changes nothing.
 tell() { if nothing "$1"; then echo "$1 (it is not there)"; else echo "$1"; fi; }
-# Of what this keeps of the file $name: each has to be whole, whichever are there.
-faults_kept() {
-    for kept in seen old out; do
-        path="$change/$kept/$name"
-        nothing "$path" || is_old "$path" "$name" || tell "$path"
+plain_file() { [ ! -L "$1" ] && [ -f "$1" ] && [ -O "$1" ]; }
+plain_folder() { [ ! -L "$1" ] && [ -d "$1" ] && [ -O "$1" ]; }
+# Whether $1 is one of the rest, and not only a part of them.
+among() {
+    wanted=$1
+    shift
+    for known in "$@"; do if [ "$known" = "$wanted" ]; then return 0; fi; done
+    return 1
+}
+# Whether the file $1 has what the rest of this prints, or the beginning of it.
+begins() {
+    begun=$1
+    shift
+    whole=$(sum_of "$begun") && size=$(wc -c <"$begun") || return 1
+    if [ "$size" -eq 0 ]; then return 0; fi
+    start=$("$@" 2>/dev/null | head -c "$((size))" | sha256sum)
+    [ "${start%% *}" = "$whole" ]
+}
+# Whether a copy was being written: the beginning of one of the files that are copied.
+is_begun_copy() {
+    for source in seen old; do
+        for copied in $old; do
+            if plain_file "$change/$source/$copied" && begins "$1" cat "$change/$source/$copied"; then return 0; fi
+        done
+        if plain_file "$change/$source.json" && begins "$1" cat "$change/$source.json"; then return 0; fi
     done
-    for kept in new gone; do
-        path="$change/$kept/$name"
-        nothing "$path" || is_new "$path" "$name" || tell "$path"
+    return 1
+}
+# Whether the download is all there can be yet: nothing was unpacked from it.
+is_downloading() {
+    [ "$at" = prepared ] && nothing "$change/record.json" || return 1
+    for unpacked in $new; do nothing "$change/new/$unpacked" || return 1; done
+}
+# Whether $1, by its place in the folder of this change, is what this operation makes there by the
+# step it is at, of that kind and with those contents. A removal has nothing that is new.
+expected() {
+    place=$1
+    file=${place##*/}
+    spot="$change/$place"
+    case $place in
+        */*/*) return 1 ;;
+        new | new/* | gone | gone/* | new.* | record.json | gone.json) [ -n "$new" ] || return 1 ;;
+    esac
+    case $place in
+        new/* | gone/*) among "$file" $new || return 1 ;;
+        */*) among "$file" $old || return 1 ;;
+    esac
+    case $place in
+        new | seen | old | out | gone) plain_folder "$spot" ;;
+        # Partly there only while it is loaded, and what is in it only while it is unpacked.
+        {archive_file}) [ -n "$new" ] && plain_file "$spot" && { is_downloading || [ "$(sum_of "$spot")" = {archive_sum} ]; } ;;
+        new/*) is_new "$spot" "$file" ||
+            { [ "$at" = prepared ] && nothing "$change/record.json" && plain_file "$spot"; } ;;
+        record.json) is_new_record "$spot" || { [ "$at" = prepared ] && begins "$spot" new_record; } ;;
+        # Another name of what is still in place, whatever someone wrote into that.
+        seen/*) is_old "$spot" "$file" ||
+            { [ "$at" = prepared ] && plain_file "$spot" && [ "$spot" -ef "$app/$file" ]; } ;;
+        seen.json) is_record "$spot" ||
+            { [ "$at" = prepared ] && plain_file "$spot" && [ "$spot" -ef "$record" ]; } ;;
+        old/*) is_old "$spot" "$file" ;;
+        old.json) is_record "$spot" ;;
+        out/*) [ "$at" != prepared ] && is_old "$spot" "$file" ;;
+        out.json) among "$at" in-place committed && is_record "$spot" ;;
+        gone/*) among "$at" backed-up in-place && is_new "$spot" "$file" ;;
+        gone.json) [ "$at" = in-place ] && is_new_record "$spot" ;;
+        copy) [ "$at" != committed ] && is_begun_copy "$spot" ;;
+        step)
+            case $at in
+                prepared) begins "$spot" entry backed-up ;;
+                backed-up) begins "$spot" entry in-place ;;
+                in-place) begins "$spot" entry committed ;;
+                *) return 1 ;;
+            esac
+            ;;
+        *) return 1 ;;
+    esac
+}
+# Of the folders, and of all that is in the one of this change. A name with a line break in it is none
+# of this change's. It is told with a question mark there.
+faults_work() {
+    folders_fault
+    if nothing "$change"; then return; fi
+    if ! plain_folder "$change"; then
+        tell "$change"
+        return
+    fi
+    find "$change" -mindepth 1 -name "*$line_break*" -exec \
+        sh -c 'printf %s "$1" | tr "\n" "?"; echo' sh {} \; 2>/dev/null || :
+    {
+        find "$change" -mindepth 1 -name "*$line_break*" -prune -o -print 2>/dev/null ||
+            echo "$change"
+    } | while IFS= read -r found; do
+        case $found in
+            "$change"/*) expected "${found#"$change"/}" || tell "$found" ;;
+            *) echo "$change (not all of it can be read)" ;;
+        esac
+    done
+}
+# Of what this keeps of the file $name, and of the record: each has to be whole, whichever are there.
+faults_kept() {
+    for kept in seen old out new gone; do
+        nothing "$change/$kept/$name" || expected "$kept/$name" || tell "$change/$kept/$name"
     done
 }
 faults_kept_records() {
-    for kept in seen old out; do
-        path="$change/$kept.json"
-        nothing "$path" || is_record "$path" || tell "$path"
-    done
-    for kept in record gone; do
-        path="$change/$kept.json"
-        nothing "$path" || is_new_record "$path" || tell "$path"
-    done
-}
-# Of the folders, and what is in them that is not of this change.
-faults_around() {
-    folders_fault
-    for path in "$change" "$change"/* "$change"/.[!.]*; do
-        nothing "$path" && continue
-        case ${path##*/} in
-            change | new | seen | old | out | gone) if [ -L "$path" ] || [ ! -d "$path" ]; then tell "$path"; fi ;;
-            copy | step | record.json | seen.json | old.json | out.json | gone.json | new.tar.gz | new.tar.xz) ;;
-            *) tell "$path" ;;
-        esac
-    done
-    for kept in new seen old out gone; do
-        for path in "$change/$kept"/* "$change/$kept"/.[!.]*; do
-            nothing "$path" && continue
-            case " {all} " in *" ${path##*/} "*) ;; *) tell "$path" ;; esac
-        done
+    for kept in seen old out record gone; do
+        nothing "$change/$kept.json" || expected "$kept.json" || tell "$change/$kept.json"
     done
 }
 # Whether there is anything to put back: ending with $1, by any of its names or as the copy.
@@ -465,7 +556,6 @@ was_there() { case " $old " in *" $name "*) ;; *) return 1 ;; esac; }
 # Of the file $name, for undoing the change: what is in its place, and that there is something to put
 # there. A file that was not there before and is someone else's now is none of this change's.
 faults_to_undo_file() {
-    faults_kept
     path="$app/$name"
     if ! was_there; then
         [ "$path" -ef "$change/new/$name" ] || ! is_new "$path" "$name" || tell "$path"
@@ -477,7 +567,6 @@ faults_to_undo_file() {
     [ ! "$path" -ef "$change/new/$name" ] || is_new "$path" "$name" || tell "$path"
 }
 faults_to_undo_record() {
-    faults_kept_records
     if nothing "$record" || [ "$record" -ef "$change/record.json" ]; then
         kept .json || tell "$record"
     else
@@ -486,7 +575,7 @@ faults_to_undo_record() {
     [ ! "$record" -ef "$change/record.json" ] || is_new_record "$record" || tell "$record"
 }
 faults_to_undo() {
-    faults_around
+    faults_work
     for name in {all}; do faults_to_undo_file; done
     faults_to_undo_record
 }
@@ -501,10 +590,8 @@ faults_undone() {
 }
 # After all of it is done. Where a program was removed, whatever is there now is someone else's.
 faults_done() {
-    faults_around
-    for name in {all}; do faults_kept; done
+    faults_work
     for name in $new; do is_new "$app/$name" "$name" || tell "$app/$name"; done
-    faults_kept_records
     if [ -n "$new" ]; then
         is_new_record "$record" || tell "$record"
     else
@@ -514,27 +601,25 @@ faults_done() {
 # While nothing was moved yet: what there are copies of already is still in its place, whatever became
 # of it. Only then are the copies not needed.
 faults_unchanged() {
-    faults_around
+    faults_work
     for name in $old; do
         if kept "/$name" && nothing "$app/$name"; then tell "$app/$name"; fi
-        nothing "$change/out/$name" || tell "$change/out/$name"
     done
     if kept .json && nothing "$record"; then tell "$record"; fi
-    nothing "$change/out.json" || tell "$change/out.json"
 }
 # Puts back what is missing and takes away what this change put there, file by file, if everything
 # there is of that file is as it should be. It can be repeated.
 undo() {
     [ -z "$(folders_fault)" ] || return 0
     for name in {all}; do
-        [ -z "$(faults_to_undo_file)" ] || continue
+        [ -z "$(faults_kept && faults_to_undo_file)" ] || continue
         path="$app/$name"
         if [ "$path" -ef "$change/new/$name" ]; then
             take "$path" "$change/gone/$name" "$change/new/$name" is_new "$name" || continue
         fi
         if was_there; then put_back "$path" "/$name" is_old "$name"; fi
     done
-    if [ -z "$(faults_to_undo_record)" ]; then
+    if [ -z "$(faults_kept_records && faults_to_undo_record)" ]; then
         if [ ! "$record" -ef "$change/record.json" ] ||
             take "$record" "$change/gone.json" "$change/record.json" is_new_record ''; then
             put_back "$record" .json is_record ''
@@ -554,14 +639,38 @@ put_back() {
     done
     copy "$change/old$2" "$1" "$3" "$4"
 }
-# Clears what this change made for itself. The journal goes after what it is needed for.
+# Clears what this change made for itself, the last first, so that what is left if this is cut off is
+# what an earlier moment had. The journal goes after what it is needed for.
 clean() {
-    if rm -rf "${change:?}/out" && rm -rf "${change:?}" && rm -f "$journal"; then
+    if clear_change && rm -f "$journal"; then
         if [ -d "$store/lock" ]; then rmdir "$store/lock"; fi
     else
-        echo "What this change left in $store could not be cleared. Choose Look again in Arcnix"
+        echo "What this change left in $store could not all be cleared. The rest is kept. Choose Look again in Arcnix"
         return 1
     fi
+}
+clear_change() {
+    if nothing "$change"; then return 0; fi
+    for made in step copy gone.json out.json old.json seen.json; do drop "$made" || return 1; done
+    for made in $old; do
+        drop "out/$made" && drop "old/$made" && drop "seen/$made" || return 1
+    done
+    for made in $new; do drop "gone/$made" || return 1; done
+    drop record.json || return 1
+    for made in $new; do drop "new/$made" || return 1; done
+    drop {archive_file} || return 1
+    # Each only if it is empty.
+    if [ -d "$change/gone" ]; then rmdir "${change:?}/gone" || return 1; fi
+    if [ -d "$change/out" ]; then rmdir "${change:?}/out" || return 1; fi
+    if [ -d "$change/old" ]; then rmdir "${change:?}/old" || return 1; fi
+    if [ -d "$change/seen" ]; then rmdir "${change:?}/seen" || return 1; fi
+    if [ -d "$change/new" ]; then rmdir "${change:?}/new" || return 1; fi
+    rmdir "${change:?}"
+}
+# Deletes the file $1 of this change, if it is there and still what it should be.
+drop() {
+    if nothing "$change/$1"; then return 0; fi
+    expected "$1" && plain_file "$spot" && rm -f "${change:?}/${1:?}"
 }
 trap finish EXIT
 trap 'exit 129' HUP
@@ -597,12 +706,6 @@ for name in $old; do size=$((size + $(wc -c <"$app/$name") / 1024 + 1)); done
 free=$(df -Pk "$HOME" | awk 'NR == 2 { print $4 }')
 [ "$free" -ge "$size" ] || fail "$((size / 1000)) MB of free space is needed"
 
-# The journal of this change: how far it came, for finishing it if it is cut off. Nothing in it is
-# secret.
-entry() {
-    cat <<END
-{entry}END
-}
 note() {
     entry "$1" >"$change/step" && settle "$change/step" && mv -f "$change/step" "$journal" || return 1
     at=$1
@@ -616,7 +719,7 @@ ln -T "$draft" "$journal" || fail "$journal cannot be written"
 at=prepared
 rm -f "$draft"
 draft=''
-mkdir "$change" "$change/new" "$change/seen" "$change/old" "$change/out" "$change/gone"
+mkdir "$change" "$change/seen" "$change/old" "$change/out"
 {unpack}
 # From here on it takes a moment, and is not interrupted.
 trap '' HUP INT PIPE TERM
@@ -844,11 +947,16 @@ impl Change {
         let folders = [records::folders(), from.component.folders()].concat();
         let unpacked = to.map(|to| {
             format!(
-                "{}\ncat >\"$change/record.json\" <<END\n{}END\n",
+                "mkdir \"$change/new\" \"$change/gone\"\n{}\nnew_record >\"$change/record.json\"\n",
                 unpack(to, "$change/new"),
-                to.record()
             )
         });
+        // As `unpack` names it.
+        let archive_file = match (to, from.component) {
+            (None, _) => "none",
+            (Some(_), Component::Octoscode) => "new.tar.xz",
+            (Some(_), Component::Octos) => "new.tar.gz",
+        };
         // What only an update has.
         let update = |text: &'static str| if to.is_some() { text } else { "" };
         // Longer texts first: they hold some of the names below.
@@ -871,6 +979,9 @@ impl Change {
                 "{new_record_sum}",
                 &to.map_or("none".into(), Release::record_digest),
             ),
+            ("{new_record}", &to.map(Release::record).unwrap_or_default()),
+            ("{archive_file}", archive_file),
+            ("{archive_sum}", to.map_or("none", |to| to.archive)),
             ("{entry}", &self.entry()),
             ("{journal}", &records::digest(&self.entry())),
             ("{old}", &old.join(" ")),
@@ -1326,7 +1437,13 @@ pub(super) mod tests {
                     "flock",
                     "perl -e 'exit(syscall(131, $ARGV[1] + 0, 6) ? 1 : 0)' -- \"$@\"",
                 );
-                tool("sha256sum", "exec shasum -a 256 \"$@\"");
+                // Newer ones have it, and that is much faster.
+                let real = std::path::Path::new("/sbin/sha256sum");
+                if real.exists() {
+                    std::os::unix::fs::symlink(real, folder.path().join("sha256sum")).unwrap();
+                } else {
+                    tool("sha256sum", "exec shasum -a 256 \"$@\"");
+                }
             }
             tool("df", "echo Filesystem; echo 'disk 9 9 900000 1% /'");
             folder
@@ -1638,7 +1755,9 @@ fi"#,
                 for (start, _) in script.match_indices('{') {
                     let rest = &script[start + 1..];
                     let name = rest.split('}').next().unwrap();
-                    let filled = script[..start].ends_with('$')
+                    // `find` has an empty pair for what it finds.
+                    let filled = name.is_empty()
+                        || script[..start].ends_with('$')
                         || !name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
                     assert!(filled, "{name}");
                 }
@@ -1904,7 +2023,9 @@ fi"#,
                 );
                 if meanwhile {
                     // Right after its own folder is made.
-                    bench.tools(&format!("case \"$*\" in */change/new*) ({vars});; esac"));
+                    bench.tools(&format!(
+                        "case \"$*\" in */change/seen*/change/out) ({vars});; esac"
+                    ));
                 } else {
                     bench.shell(&vars);
                 }
@@ -2438,6 +2559,209 @@ fi"#,
         }
     }
 
+    /// What is in the folder of the change, and is not what this operation has in that place at
+    /// that step: another kind of thing, another step's, another operation's, or a name that only
+    /// looks like one of its own. It stays, with all the rest, and the recovery goes through
+    /// without it.
+    #[cfg(unix)]
+    #[test]
+    fn each_thing_in_the_folder_of_a_change_has_its_place() {
+        let steps = ["prepared", "backed-up", "in-place", "committed"];
+        // Not one of them can be there, at any step, for either operation.
+        let never = [
+            "..notes",
+            ".notes",
+            "...",
+            "new.json",
+            "seen.json.bak",
+            "new.zip",
+            "old/..notes",
+            "old/two\nlines",
+            "old/octoscode\n",
+            "old/octoscode\nold",
+            "\nold",
+            "old/deeper/octoscode",
+            "copy/notes.txt",
+            "step/notes.txt",
+            "seen/clock model_catalog.json",
+            "none",
+        ];
+        // And these are of another operation, another program, or other steps.
+        let removal = [
+            "new/octoscode",
+            "new.tar.xz",
+            "gone/octoscode",
+            "record.json",
+            "gone.json",
+        ];
+        let octos = [
+            "new.tar.xz",
+            "new/gone",
+            "gone/gone",
+            "old/added",
+            "out/added",
+        ];
+        let finished = ["copy", "step", "gone/octos", "gone.json"];
+        std::thread::scope(|scope| {
+            for (component, own) in [
+                (Component::Octoscode, &removal[..]),
+                (Component::Octos, &octos[..]),
+            ] {
+                for step in steps {
+                    scope.spawn(move || {
+                        let bench = Bench::new(component);
+                        let change = match component {
+                            Component::Octoscode => bench.removal(),
+                            Component::Octos => Change::Update(bench.update),
+                        };
+                        let before = bench.tree();
+                        // At `prepared`, once its folders and the first copies are there.
+                        if step == "prepared" {
+                            bench.tools(&format!(
+                                "case \"$*\" in *'/change/old/{}') kill -9 \"$(cat \"$BENCH/pid\")\";; esac",
+                                component.name()
+                            ));
+                            assert_eq!(bench.run(&change.script()).0, None);
+                            bench.tools("");
+                        } else {
+                            review_pause(&bench, change, step);
+                        }
+                        let late = match (step, component) {
+                            ("committed", Component::Octos) => &finished[..],
+                            ("committed", _) => &finished[..2],
+                            ("prepared", _) => &["out.json", "gone.json"][..],
+                            ("backed-up", _) => &["out.json", "gone.json"][..],
+                            _ => &[][..],
+                        };
+                        let paused = bench.tree();
+                        for place in never.iter().chain(own).chain(late) {
+                            let path = bench.store(&format!("change/{place}"));
+                            let whole = bench.home.join(&path);
+                            assert!(!whole.exists(), "{step} {place:?}");
+                            let folder = whole.parent().unwrap().to_owned();
+                            let made = !folder.exists();
+                            if folder.is_file() {
+                                continue;
+                            }
+                            bench.put(&path, "saved separately");
+                            for _ in 0..2 {
+                                let (code, said) = bench.recover(change);
+                                assert_eq!(code, Some(1), "{step} {place:?}: {said}");
+                                let named = path.replace('\n', "?");
+                                assert!(said.contains(&named), "{step} {place:?}: {said}");
+                                let text = std::fs::read_to_string(&whole).unwrap();
+                                assert_eq!(text, "saved separately", "{step} {place:?}");
+                            }
+                            std::fs::remove_file(&whole).unwrap();
+                            if made {
+                                std::fs::remove_dir(&folder).unwrap();
+                            }
+                            assert_eq!(bench.tree(), paused, "{step} {place:?}");
+                        }
+                        // A folder or a link where a file goes, and the other way round.
+                        let folder = bench.home.join(bench.store("change"));
+                        for (place, link) in [("copy", true), ("copy", false), ("step", false)] {
+                            let path = folder.join(place);
+                            if path.exists() {
+                                continue;
+                            } else if link {
+                                std::os::unix::fs::symlink("old", &path).unwrap();
+                            } else {
+                                std::fs::create_dir(&path).unwrap();
+                            }
+                            let (code, said) = bench.recover(change);
+                            assert_eq!(code, Some(1), "{step} {place}: {said}");
+                            assert!(said.contains(&format!("/change/{place}")), "{said}");
+                            if link {
+                                std::fs::remove_file(&path).unwrap();
+                            } else {
+                                std::fs::remove_dir(&path).unwrap();
+                            }
+                        }
+                        assert_eq!(bench.tree(), paused);
+                        // In the way no more, the same recovery does its work.
+                        let (code, said) = bench.recover(change);
+                        assert_eq!(code, Some(0), "{step}: {said}");
+                        if step == "committed" {
+                            assert!(bench.is_changed(change, &before), "{said}");
+                        } else {
+                            assert_eq!(bench.tree(), before, "{step}: {said}");
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    /// What was being written when a change was cut off is its own, by how it begins: a copy, the
+    /// journal's next text, the new record. A download has no beginning to compare it with, and
+    /// counts only until it is unpacked.
+    #[cfg(unix)]
+    #[test]
+    fn what_was_half_written_is_told_from_someone_elses() {
+        let journal = |bench: &Bench, step: &str| {
+            let text = bench.read(&bench.store("transaction.json"));
+            let now = text.split("\"step\": \"").nth(1).unwrap();
+            let now = now.split('"').next().unwrap();
+            text.replace(&format!("\"{now}\""), &format!("\"{step}\""))
+        };
+        let half = |text: &str| text[..text.len() / 2].to_owned();
+        for (step, next) in [("backed-up", "in-place"), ("in-place", "committed")] {
+            let bench = Bench::new(Component::Octos);
+            let before = bench.tree();
+            let change = Change::Update(bench.update);
+            review_pause(&bench, change, step);
+            let place = |name: &str| bench.store(&format!("change/{name}"));
+            let clock = bench.read(&place("old/clock"));
+            let coming = journal(&bench, next);
+            for (name, theirs, own) in [
+                ("copy", format!("{}!", half(&clock)), half(&clock)),
+                ("copy", format!("{clock}!"), clock.clone()),
+                ("step", format!("{}!", half(&coming)), half(&coming)),
+                ("step", journal(&bench, "prepared"), coming.clone()),
+            ] {
+                bench.put(&place(name), &theirs);
+                let (code, said) = bench.recover(change);
+                assert_eq!(code, Some(1), "{step} {name}: {said}");
+                assert_eq!(bench.read(&place(name)), theirs);
+                bench.put(&place(name), &own);
+            }
+            // Loaded and unpacked long ago, it has to be whole.
+            let archive = bench.home.join(place("new.tar.gz"));
+            let whole = std::fs::read(&archive).unwrap();
+            std::fs::write(&archive, &whole[..whole.len() / 2]).unwrap();
+            let (code, said) = bench.recover(change);
+            assert!(code == Some(1) && said.contains("new.tar.gz"), "{said}");
+            std::fs::write(&archive, &whole).unwrap();
+            let (code, said) = bench.recover(change);
+            assert_eq!(code, Some(0), "{step}: {said}");
+            assert_eq!(bench.tree(), before);
+        }
+
+        // Cut off while it loads, while it unpacks, and while it writes the new record.
+        for (tool, text) in [
+            (
+                "curl",
+                "while [ \"$1\" != -o ]; do shift; done; printf part > \"$2\"",
+            ),
+            ("tar", "printf part > \"$4/clock\""),
+            (
+                "tar",
+                "tar \"$@\"; printf '{\\n  \"sch' > \"$4/../record.json\"",
+            ),
+        ] {
+            let bench = Bench::new(Component::Octos);
+            let before = bench.tree();
+            let change = Change::Update(bench.update);
+            bench.tool(tool, &format!("{text}; kill -9 \"$(cat \"$BENCH/pid\")\""));
+            let (code, said) = bench.update();
+            assert_eq!(code, None, "{said}");
+            let (code, said) = bench.recover(change);
+            assert_eq!(code, Some(0), "{tool}: {said}");
+            assert_eq!(bench.tree(), before, "{tool}");
+        }
+    }
+
     /// A file that is gone comes back from any copy that is left of it, and only from a whole one.
     #[cfg(unix)]
     #[test]
@@ -2726,6 +3050,74 @@ fi"#,
                 "{said}"
             );
             assert_eq!(bench.tree(), before);
+        }
+    }
+
+    // Additional sign-off checks. Each test uses a disposable home directory.
+    #[cfg(unix)]
+    fn signoff_unexpected_file(step: &str, relative: &str) {
+        let b = Bench::new(Component::Octoscode);
+        let change = b.removal();
+        review_pause(&b, change, step);
+        let path = b.store(relative);
+        assert!(!b.there(&path), "the operation already owns this file");
+        b.put(&path, "saved separately");
+        let journal = b.store("transaction.json");
+        let before = b.read(&journal);
+        for _ in 0..2 {
+            let (code, said) = b.recover(change);
+            assert!(
+                b.there(&path),
+                "recovery discarded {relative} at {step}: {said}"
+            );
+            assert_eq!(b.read(&path), "saved separately");
+            assert_ne!(code, Some(0), "{said}");
+            assert_eq!(b.read(&journal), before);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn m3_signoff_prepared_removal_keeps_unrelated_new_file() {
+        // A removal never stages a new version.
+        signoff_unexpected_file("prepared", "change/new/octoscode");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn m3_signoff_recovery_keeps_unexpected_directory() {
+        // The script can create a regular file called copy, never a folder with personal files.
+        signoff_unexpected_file("in-place", "change/copy/notes.txt");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn m3_signoff_committed_cleanup_keeps_hidden_file() {
+        signoff_unexpected_file("committed", "change/old/..notes");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn m3_signoff_normal_unknown_file_control() {
+        signoff_unexpected_file("committed", "change/old/notes.txt");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn m3_signoff_running_before_backup_control() {
+        for component in Component::ALL {
+            let b = Bench::new(component);
+            let before = b.tree();
+            let process = b.root.path().join("proc/77");
+            std::fs::create_dir(&process).unwrap();
+            std::fs::hard_link(b.home.join(component.program()), process.join("exe")).unwrap();
+            let (code, said) = match component {
+                Component::Octos => b.update(),
+                Component::Octoscode => b.remove(),
+            };
+            assert_ne!(code, Some(0), "{said}");
+            assert!(said.contains("running"), "{said}");
+            assert_eq!(before, b.tree());
         }
     }
 
