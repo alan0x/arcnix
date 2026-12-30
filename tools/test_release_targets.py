@@ -29,6 +29,14 @@ class ReleaseFeatures(unittest.TestCase):
         shipped = {feature for row in release_targets.TARGETS for feature in row.features}
         self.assertFalse(shipped & CHANGES)
 
+    def test_octoscode_and_the_copilot_do_not_bring_each_other(self):
+        manifest = tomllib.loads((ROOT / "crates/arcnix/Cargo.toml").read_text(encoding="utf-8"))
+        features = manifest["features"]
+        self.assertEqual(features["octoscode"], [])
+        for name, brings in features.items():
+            with self.subTest(name):
+                self.assertNotIn("octoscode", brings)
+
     def test_the_matrix_carries_them(self):
         matrix = {row["platform"]: row["features"] for row in release_targets.matrix()["include"]}
         self.assertEqual(matrix.pop("macos-arm64"),
@@ -82,6 +90,13 @@ class Packager(unittest.TestCase):
         ]:
             with self.subTest(platform=platform, built=built), self.assertRaises(SystemExit):
                 self.check(platform, *built)
+
+    def test_octoscode_is_refused_for_every_platform(self):
+        # Until a platform is approved for it, and then only that one: see docs/en/releasing.md.
+        for row in release_targets.TARGETS:
+            for built in (["octoscode"], sorted([*row.features, "octoscode"])):
+                with self.subTest(platform=row.platform, built=built), self.assertRaises(SystemExit):
+                    self.check(row.platform, *built)
 
     def test_every_package_is_checked(self):
         with mock.patch.object(package_release, "check_features", side_effect=SystemExit("no")) as check:
