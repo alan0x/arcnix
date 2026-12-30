@@ -566,7 +566,7 @@ pub(crate) mod tests {
             (
                 false,
                 false,
-                ["glibc 2.38 ", " 600 MB ", "tar, gzip and xz."],
+                ["glibc 2.38 ", " 700 MB ", "tar, gzip and xz."],
             ),
             (true, false, ["glibc 2.38 ", " 600 MB ", "tar and gzip."]),
         ] {
@@ -915,6 +915,6 @@ pub(crate) mod tests {
             assert_ne!(chinese, text, "not translated");
         }
         let requirements = crate::i18n::translate_for(&shown[1], Language::SimplifiedChinese);
-        assert!(requirements.contains("glibc 2.38 ") && requirements.contains("600 MB"));
+        assert!(requirements.contains("glibc 2.38 ") && requirements.contains("700 MB"));
     }
 }

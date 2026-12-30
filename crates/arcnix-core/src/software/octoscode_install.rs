@@ -68,7 +68,11 @@ impl Requirements {
     pub(super) fn new(octoscode: bool, octos: bool) -> Self {
         Self {
             glibc: if octos { OCTOS_GLIBC } else { OCTOSCODE_GLIBC },
-            space: if octos { OCTOS_SPACE } else { OCTOSCODE_SPACE },
+            space: match (octoscode, octos) {
+                (true, true) => OCTOSCODE_SPACE + OCTOS_SPACE,
+                (true, false) => OCTOSCODE_SPACE,
+                _ => OCTOS_SPACE,
+            },
             tools: match (octoscode, octos) {
                 (true, true) => &["tar", "gzip", "xz"],
                 (true, false) => &["tar", "xz"],
@@ -1108,10 +1112,11 @@ mod tests {
     #[test]
     fn it_needs_what_it_says_it_needs() {
         let new = Some((2, 39));
-        for (octoscode, octos, glibc, tools) in [
-            (true, true, (2, 38), &["tar", "gzip", "xz"][..]),
-            (true, false, (2, 35), &["tar", "xz"]),
-            (false, true, (2, 38), &["tar", "gzip"]),
+        for (octoscode, octos, glibc, tools, space) in [
+            // Both are unpacked before either is put in place.
+            (true, true, (2, 38), &["tar", "gzip", "xz"][..], 700),
+            (true, false, (2, 35), &["tar", "xz"], 100),
+            (false, true, (2, 38), &["tar", "gzip"], 600),
         ] {
             let found = |glibc| Found {
                 octoscode: (!octoscode).then(program).flatten(),
@@ -1120,6 +1125,7 @@ mod tests {
             };
             let needs = found(new).requirements().unwrap();
             assert_eq!((needs.glibc, needs.tools), (glibc, tools));
+            assert_eq!(needs.space(), space);
             assert!(found(Some(glibc)).installation().is_ok());
             let older = Some((glibc.0, glibc.1 - 1));
             assert_eq!(found(older).installation(), Err(Refusal::Glibc));
