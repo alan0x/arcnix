@@ -13,7 +13,7 @@
 use arcnix_core::connection::host::HostOs;
 use arcnix_core::software::octoscode::{Backend, Found, Program};
 use arcnix_core::software::octoscode_install::Refusal;
-use arcnix_core::software::octoscode_management::{Leftover, Plan, Step, Task};
+use arcnix_core::software::octoscode_management::{Change, Leftover, Plan, Step, Task};
 use arcnix_core::software::octoscode_records::{Component, Release};
 use arcnix_core::software::user_apps::{self, Decision, Facts};
 
@@ -320,7 +320,7 @@ fn installable(s: &State) -> bool {
 
 /// Whether what is under review changes what is there. Then nothing about opening it is said.
 fn changing(s: &State) -> bool {
-    matches!(s.octoscode.review, Some(Task::Update(_) | Task::Recover))
+    !matches!(s.octoscode.review, None | Some(Task::Install))
 }
 
 /// The program, as people call it.
@@ -343,7 +343,7 @@ fn update_line(from: &Release, to: &Release) -> String {
 fn change_lines(s: &State) -> Vec<String> {
     let found = s.octoscode_discovery.found.as_ref();
     match &s.octoscode.plan {
-        Some(Plan::Update(update)) => {
+        Some(Plan::Change(Change::Update(update))) => {
             let mut lines = vec![update_line(update.from, update.to), UPDATE_KEEPS.into()];
             match update.from.component {
                 Component::Octoscode => lines.push(UPDATE_OCTOSCODE.into()),
@@ -370,7 +370,7 @@ fn change_lines(s: &State) -> Vec<String> {
             }
             .into(),
         ],
-        Some(Plan::Install(_)) | None => Vec::new(),
+        Some(Plan::Install(_) | Plan::Change(Change::Removal(_))) | None => Vec::new(),
     }
 }
 
@@ -379,13 +379,18 @@ pub(crate) fn unfinished(s: &State) -> Option<String> {
     let found = s.octoscode_discovery.found.as_ref()?;
     match found.leftover {
         Some(Leftover::Known(interrupted)) => {
-            let (from, to) = (interrupted.update.from, interrupted.update.to);
-            Some(format!(
-                "The update of {} {} to version {} is still running for this account, or was cut off.",
-                title(from.component),
-                from.version,
-                to.version
-            ))
+            let from = interrupted.change.before();
+            let name = title(from.component);
+            Some(match interrupted.change {
+                Change::Update(update) => format!(
+                    "The update of {name} {} to version {} is still running for this account, or was cut off.",
+                    from.version, update.to.version
+                ),
+                Change::Removal(_) => format!(
+                    "The removal of {name} {} is still running for this account, or was cut off.",
+                    from.version
+                ),
+            })
         }
         Some(Leftover::Unknown) => Some(UNKNOWN_CHANGE.into()),
         None => found.unfinished.then(|| UNFINISHED.into()),
@@ -824,7 +829,9 @@ fn review(known: &Discovery, view: &mut View) {
     let now = known.found.as_ref().and_then(|found| {
         let checked = view.checked.as_ref().filter(|_| !found.checked);
         match (task, checked) {
-            (Task::Update(_), Some(checked)) => found.confirming(checked)?.plan(task),
+            (Task::Update(_) | Task::Remove, Some(checked)) => {
+                found.confirming(checked)?.plan(task)
+            }
             _ => found.plan(task),
         }
     });
@@ -840,7 +847,7 @@ fn review(known: &Discovery, view: &mut View) {
     }
     let error = match task {
         Task::Install => PLAN_CHANGED,
-        Task::Update(_) | Task::Recover => CHANGE_CHANGED,
+        Task::Update(_) | Task::Remove | Task::Recover => CHANGE_CHANGED,
     };
     // The folder it was opened for is still the one that is meant.
     *view = View {
@@ -1061,6 +1068,7 @@ mod tests {
             home: "/home/arcnix".into(),
             unfinished: false,
             leftover: None,
+            recorded: false,
             blocked: false,
             system: "Linux".into(),
             machine: "x86_64".into(),
@@ -1521,7 +1529,7 @@ mod tests {
     fn a_change_that_was_cut_off_is_finished_by_review() {
         use arcnix_core::software::octoscode_management::Interrupted;
         let before = earlier();
-        let Some(Plan::Update(update)) = before.plan(Task::Update(Component::Octos)) else {
+        let Some(Plan::Change(change)) = before.plan(Task::Update(Component::Octos)) else {
             panic!("no update");
         };
         for (step, said) in [
@@ -1530,7 +1538,7 @@ mod tests {
             (Step::InPlace, RECOVERY_UNDO),
             (Step::Committed, RECOVERY_DONE),
         ] {
-            let interrupted = Interrupted { update, step };
+            let interrupted = Interrupted { change, step };
             let found = Found {
                 leftover: Some(Leftover::Known(interrupted)),
                 unfinished: true,
@@ -2407,11 +2415,10 @@ mod tests {
             } else {
                 before.clone()
             };
-            let Some(Plan::Update(update)) = found.plan(Task::Update(component)) else {
-                panic!("no update");
-            };
+            let update = found.update(component).unwrap();
+            let change = Change::Update(update);
             let mut s = State::new(AppConfig::default(), String::new(), String::new());
-            s.octoscode.plan = Some(Plan::Update(update));
+            s.octoscode.plan = Some(Plan::Change(change));
             s.octoscode_discovery.answer_for_test(found.clone());
             let mut lines = change_lines(&s);
             assert_eq!(
@@ -2419,7 +2426,7 @@ mod tests {
                 if component == Component::Octos { 4 } else { 3 }
             );
             let interrupted = arcnix_core::software::octoscode_management::Interrupted {
-                update,
+                change,
                 step: Step::BackedUp,
             };
             s.octoscode_discovery.answer_for_test(Found {

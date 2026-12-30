@@ -480,6 +480,7 @@ pub(crate) mod tests {
             octos: octos.then(|| program("/home/deploy/.octos/bin/octos")),
             unfinished: false,
             leftover: None,
+            recorded: false,
             blocked: false,
         }
     }
@@ -704,7 +705,9 @@ pub(crate) mod tests {
     /// another script waits in a terminal. A change that did not end is finished first.
     #[test]
     fn an_update_is_offered_for_each_program_by_itself() {
-        use arcnix_core::software::octoscode_management::{Interrupted, Leftover, Step, Update};
+        use arcnix_core::software::octoscode_management::{
+            Change, Interrupted, Leftover, Step, Update,
+        };
 
         use crate::automation::copilot_panel::tests::Bench;
         let bench = Bench::new();
@@ -751,10 +754,10 @@ pub(crate) mod tests {
         assert_eq!(offers(), [true, true]);
 
         let interrupted = Interrupted {
-            update: Update {
+            change: Change::Update(Update {
                 from: octos,
                 to: &RELEASES[2],
-            },
+            }),
             step: Step::InPlace,
         };
         for (leftover, action) in [

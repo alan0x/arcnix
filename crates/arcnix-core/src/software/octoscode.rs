@@ -156,6 +156,9 @@ pub struct Found {
     pub checked: bool,
     pub octoscode: Option<Program>,
     pub octos: Option<Program>,
+    /// Arcnix has a record for an Octoscode it installed, or something is where that would be. The
+    /// one that was found may be another, which comes first in the account's `PATH`.
+    pub recorded: bool,
     /// An installation holds its lock: it is running, or was ended without a chance to clean up.
     pub unfinished: bool,
     /// A change of what is installed is running, or was cut off.
@@ -271,6 +274,7 @@ fn parse(output: &str) -> Result<Found> {
         checked: false,
         octoscode: None,
         octos: None,
+        recorded: false,
         unfinished: false,
         leftover: None,
         blocked: false,
@@ -303,6 +307,7 @@ fn parse(output: &str) -> Result<Found> {
         }
     }
     found.root = uid.map(|id| id == 0);
+    found.recorded = octoscode_record.is_some();
     found.leftover = leftover.map(|journal| Leftover::read(journal, uid));
     let home = (!found.home.is_empty()).then_some(found.home.as_str());
     for (component, program, record) in [
@@ -516,6 +521,13 @@ mod tests {
             "octoscode-record\t{octoscode_record}\nunfinished\tyes\n"
         ));
         assert_eq!(owners(&one), (Owner::Recorded(octoscode), Owner::External));
+        assert!(one.recorded && !none.recorded);
+        // Another copy comes first in the `PATH`. Arcnix's is there still.
+        let other =
+            "ARCNIX_OCTOSCODE_V1\nuser\t7\nhome\t/home/dev\noctoscode\t/usr/bin/octoscode\n";
+        let end = format!("octoscode-record\t{octoscode_record}\nARCNIX_OCTOSCODE_END\n");
+        let other = parse(&format!("{other}{end}")).unwrap();
+        assert!(other.recorded && other.octoscode.unwrap().owner == Owner::External);
         assert!(one.unfinished);
         assert!(!digests_command(&one).unwrap().contains(".octos/bin"));
 

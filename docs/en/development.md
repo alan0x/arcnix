@@ -349,7 +349,7 @@ When Octoscode or Octos is missing, App Center and the dialog offer **Review ins
 - **What counts as an update.** The version this Arcnix installs, if it is higher than the one that was checked. It was reviewed with this Arcnix. The publisher is not asked, so the page says what is available from Arcnix, and never that something is the newest. The same or an older version never replaces what is there.
 - **What it needs.** The same glibc as an installation of that program. A newer Octoscode is not offered while the Octos that is there is known to be too old: that comes first, whoever installed it.
 
-The change itself is a script that is read first and started by hand, like the installation (`Update::script`). One change is about one program.
+The change itself is a script that is read first and started by hand, like the installation (`Change::script`). One change is about one program.
 
 - **Looked at twice.** The script has the digests of the record and of every file of the version that is there, and compares them before it downloads and again right before it changes anything. It also stops if a program runs from one of these files: as this account by `/proc/*/exe`, as another one by its command line, which is all that can be seen of it. The person ends the program; the script ends none.
 - **Two locks.** It holds the folder `lock`, which keeps installations out, those of earlier builds too. And it holds the kernel's lock (`flock`) on the folder of the records. That one ends with the last process of the script, however it ends, so it says for certain whether a change still runs. A file system that can't lock a folder, such as NFS, is told so, and nothing is changed.
@@ -360,6 +360,16 @@ The change itself is a script that is read first and started by hand, like the i
 - **Reviewed and started like the installation.** App Center has **Review Octoscode update** and **Review Octos update**, each only where there is one, and **Review recovery** in place of the first action after a change that did not end. The dialog says what changes, what stays, and what has to end first, and shows the script. It opens with a new search. An update goes by the check before it, so that search has to find the same paths, records and owners (`Found::confirming`); otherwise, or if anything changes while the script is read, the review ends and nothing is saved. A script that was typed is not a change that was made: the page waits until a search finds that what the script was for is gone (`Plan::settled`).
 - **While a change has not ended.** Octoscode has no icon and no button outside App Center then, since its files may be of two versions. App Center still opens it, as before, if the person wants that.
 - **For tests.** `software/octoscode_earlier.rs` has two earlier packages, only for the tests of `arcnix-core`: Arcnix never installed them. As long as `RELEASES` has one version of each program, no account has an update.
+
+#### Removing it
+
+A removal of Octoscode is a change like an update, without a download and with nothing new to put in place (`Change::Removal`). The two locks, the journal, both comparisons, the undoing and the recovery are the same code.
+
+- **Only what Arcnix installed.** Octoscode has to be `Owner::Managed` (`Found::removal`). It does not have to say a version, so one that does not start any more can be removed. What goes is `~/.local/bin/octoscode` and `octoscode.json`. Folders stay, also if they are empty.
+- **What stays.** Settings, keys, conversations and projects, whatever else is in those folders, and Octos with its record. The script names no path of any of them.
+- **Octos is not removed.** Other programs of the account may use it, and nothing says which do: neither its record nor the running processes do. So there is no such offer, and a journal of one is not known. To remove it by hand, end the `octos` process, then delete the files that `octos.json` lists from `~/.octos/bin`, and `octos.json`. The rest of `~/.octos` is profiles, sessions and provider keys.
+- **Done when the record is gone.** The search says whether Arcnix's record for Octoscode is there (`Found::recorded`), also when another copy comes first in the `PATH`. That one alone would not tell whether Arcnix's own was removed.
+- **Again.** The same script finds no record any more and changes nothing, also when a copy from elsewhere is in that place by then.
 
 ### Copilot on this computer (M3b)
 

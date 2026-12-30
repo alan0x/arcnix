@@ -1235,6 +1235,7 @@ mod tests {
             octos: program("/home/arcnix/.octos/bin/octos"),
             unfinished: false,
             leftover: None,
+            recorded: false,
             blocked: false,
         }
     }

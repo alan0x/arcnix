@@ -1,7 +1,7 @@
 //! Changes of real packages on a real OpenSSH server: the disposable VM of
-//! tools/copilot_command_vm.py, and no other. They install packages from before those Arcnix
-//! installs, which it knows only in this crate's own tests. Each test has an account of its own, so
-//! they can run side by side.
+//! tools/copilot_command_vm.py, and no other. The updates start with packages from before those
+//! Arcnix installs, which it knows only in this crate's own tests. Each test has an account of its
+//! own, so they can run side by side.
 //!
 //! Run with ARCNIX_TEST_COMMAND_VM=<its ready file> ARCNIX_TEST_OCTOSCODE_DOWNLOAD=1
 //! cargo test -p arcnix-core --lib octoscode_management_vm -- --ignored
@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use super::octoscode::{self, Found};
 use super::octoscode_install::{package, script, stage};
-use super::octoscode_management::{Hold, Interrupted, Leftover, Step, Update};
+use super::octoscode_management::{Change, Hold, Interrupted, Leftover, Step, Update};
 use super::octoscode_records::{self as records, Component, Owner, Release};
 use crate::automation::remote_tasks::quote;
 use crate::config::model::{AuthMethod, ServerProfile};
@@ -89,8 +89,8 @@ fn known(found: &Found) -> Option<Interrupted> {
     }
 }
 
-/// Installs the earlier package, then updates it: while it runs, cut off at two places, and whole.
-fn update(component: Component, account: &str) -> Result<()> {
+/// Runs `test` as an account that has nothing of this yet, and leaves it like that.
+fn with_account(account: &str, test: impl Fn(&Server) -> Result<()>) -> Result<()> {
     if std::env::var("ARCNIX_TEST_OCTOSCODE_DOWNLOAD").as_deref() != Ok("1") {
         eprintln!("skipped: ARCNIX_TEST_OCTOSCODE_DOWNLOAD is not 1");
         return Ok(());
@@ -104,11 +104,11 @@ fn update(component: Component, account: &str) -> Result<()> {
             .any(|name| before.contains(name)),
         "left from an earlier run"
     );
-    let test = std::panic::AssertUnwindSafe(|| change(component, account, &server));
+    let test = std::panic::AssertUnwindSafe(|| test(&server));
     let done = std::panic::catch_unwind(test);
     // Nothing of this was there before.
     server.exec(
-        "cd \"${HOME:?}\" && pkill -u \"$(id -u)\" -x 'octos|octoscode|sleep'; rm -rf .octos .local .arcnix .cache/octos project stub log asked",
+        "cd \"${HOME:?}\" && pkill -u \"$(id -u)\" -x 'octos|octoscode|sleep'; rm -rf .octos .octoscode .local .cargo .arcnix .cache/octos project stub log asked",
     )?;
     done.unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
     let after = server.exec(left)?;
@@ -116,7 +116,8 @@ fn update(component: Component, account: &str) -> Result<()> {
     Ok(())
 }
 
-fn change(component: Component, account: &str, server: &Server) -> Result<()> {
+/// Installs the earlier package, then updates it: while it runs, cut off at two places, and whole.
+fn update(component: Component, account: &str, server: &Server) -> Result<()> {
     let from: &'static Release = records::releases()
         .filter(|release| release.component == component && release.machine == MACHINE)
         .last()
@@ -174,7 +175,7 @@ fn change(component: Component, account: &str, server: &Server) -> Result<()> {
         Component::Octos => Component::Octoscode,
     };
     assert_eq!(found.update(theirs), Err(Hold::External));
-    let script = wanted.script();
+    let script = Change::Update(wanted).script();
 
     // Running, as this account and as another one.
     let running = format!(
@@ -217,8 +218,8 @@ fn change(component: Component, account: &str, server: &Server) -> Result<()> {
     let found = server.find()?;
     let interrupted = known(&found).context("no journal")?;
     assert_eq!(
-        (interrupted.update, interrupted.step),
-        (wanted, Step::Prepared)
+        (interrupted.change, interrupted.step),
+        (Change::Update(wanted), Step::Prepared)
     );
     let checked = octoscode::check(&server.0, &found)?;
     assert_eq!(checked.update(component), Err(Hold::Unfinished));
@@ -279,11 +280,124 @@ fn change(component: Component, account: &str, server: &Server) -> Result<()> {
 #[test]
 #[ignore = "requires tools/copilot_command_vm.py, and downloads published packages"]
 fn octoscode_is_updated_and_recovered() -> Result<()> {
-    update(Component::Octoscode, "deploy")
+    with_account("deploy", |server| {
+        update(Component::Octoscode, "deploy", server)
+    })
 }
 
 #[test]
 #[ignore = "requires tools/copilot_command_vm.py, and downloads published packages"]
 fn octos_is_updated_and_recovered() -> Result<()> {
-    update(Component::Octos, "noterm")
+    with_account("noterm", |server| {
+        update(Component::Octos, "noterm", server)
+    })
+}
+
+/// Both as Arcnix installs them today. Octoscode is removed: while it runs, cut off, and whole.
+/// Octos and all that is the person's stays. A copy from elsewhere is found after that, and then
+/// Arcnix installs its own again.
+fn remove(server: &Server) -> Result<()> {
+    let release = package(Component::Octoscode, MACHINE).context("no package")?;
+    let octos = package(Component::Octos, MACHINE).context("no package")?;
+    let change = Change::Removal(release);
+    let both = script(Some(release), Some(octos));
+    let said = server.run(&both)?;
+    ensure!(said.contains("status 0\n"), "{said}");
+    server.exec("cd \"$HOME\" && umask 077 && mkdir -p .octos/profiles project && echo key > .octos/profiles/mine.json && echo mine > .octos/bin/mine && echo code > project/main.rs && echo mine > .local/bin/mine")?;
+    let script = change.script();
+
+    // While it is open in a terminal, with the Octos it started. What that writes is kept too.
+    server.exec("nohup sh -c 'OCTOSCODE_NO_AUTO_INSTALL=1 script -qfc \"$HOME/.local/bin/octoscode\" /dev/null' > /dev/null 2>&1 < /dev/null & sleep 3")?;
+    let said = server.run(&script)?;
+    assert!(
+        said.contains("octoscode is running (process ") && said.contains("status 1\n"),
+        "{said}"
+    );
+    server.exec("pkill -u \"$(id -u)\" -x 'octoscode|octos'; sleep 2")?;
+
+    // Octos too, with its record: by content, time and inode.
+    let rest = "cd \"$HOME\" && find .octos project .local .arcnix ! -name 'octoscode*' ! -type d -printf '%p %s %T@ %i\\n' | sort; sha256sum .octos/bin/octos";
+    let kept = server.exec(rest)?;
+    ensure!(
+        kept.contains("octos.json") && kept.contains(".octos/instances/"),
+        "{kept}"
+    );
+    let whole = || -> Result<()> {
+        let found = server.check()?;
+        assert_eq!(found.removal(), Ok(release));
+        assert_eq!(server.exec(rest)?, kept);
+        Ok(())
+    };
+    assert_eq!(server.find()?.removal(), Err(Hold::Unverified));
+    whole()?;
+    // Cut off right after it moved the program away, and undone.
+    let stub = "mkdir -p \"$HOME/stub\"; printf '#!/bin/sh\\n/usr/bin/mv \"$@\"\\ncase \"$*\" in */change/out/*) kill -9 $PPID;; esac\\n' > \"$HOME/stub/mv\"; chmod 700 \"$HOME/stub/mv\"; PATH=\"$HOME/stub:$PATH\"";
+    server.start(&script, stub)?;
+    let said = server.until("ENDED\n")?;
+    assert!(said.contains("status 137\n"), "{said}");
+    let found = server.find()?;
+    let interrupted = known(&found).context("no journal")?;
+    assert_eq!(
+        (interrupted.change, interrupted.step),
+        (change, Step::BackedUp)
+    );
+    assert!(found.octoscode.is_none() && found.recorded);
+    let said = server.run(&interrupted.script())?;
+    assert!(
+        said.contains("is there as before the removal") && said.contains("status 0\n"),
+        "{said}"
+    );
+    whole()?;
+
+    // Whole, and once more.
+    let said = server.run(&script)?;
+    assert!(
+        said.contains("Removed Octoscode ") && said.contains("status 0\n"),
+        "{said}"
+    );
+    let gone = || -> Result<Found> {
+        let found = server.find()?;
+        assert_eq!((found.leftover, found.unfinished), (None, false));
+        assert!(!found.recorded && !found.blocked);
+        assert_eq!(server.exec(rest)?, kept);
+        Ok(found)
+    };
+    let found = gone()?;
+    assert_eq!(found.octoscode, None);
+    assert!(found.octos.is_some() && found.installation().is_ok());
+    let said = server.run(&script)?;
+    assert!(
+        said.contains("is not the record of") && said.contains("status 1\n"),
+        "{said}"
+    );
+    gone()?;
+
+    // Somebody's own copy elsewhere, and in the same place: found, and not Arcnix's to remove.
+    for path in [".cargo/bin/octoscode", ".local/bin/octoscode"] {
+        server.exec(&format!(
+            "cd \"$HOME\" && mkdir -p .cargo/bin && printf '#!/bin/sh\\necho octoscode 0.3.1\\n' > {path} && chmod 700 {path}"
+        ))?;
+        let found = server.check()?;
+        let program = found.octoscode.as_ref().context("not found")?;
+        assert!(program.path.ends_with(path), "{}", program.path);
+        assert_eq!(found.removal(), Err(Hold::External));
+        let said = server.run(&script)?;
+        assert!(said.contains("status 1\n"), "{said}");
+        let still = server.exec(&format!("\"$HOME/{path}\" --version"))?;
+        assert_eq!(still, "octoscode 0.3.1\n");
+        server.exec("cd \"$HOME\" && rm -r .cargo; rm -f .local/bin/octoscode")?;
+    }
+
+    // Installed again beside the Octos that stayed.
+    let again = server.find()?.installation();
+    let again = again.ok().context("not offered")?;
+    let said = server.run(&again.script)?;
+    ensure!(said.contains("status 0\n"), "{said}");
+    whole()
+}
+
+#[test]
+#[ignore = "requires tools/copilot_command_vm.py, and downloads published packages"]
+fn octoscode_is_removed_and_recovered() -> Result<()> {
+    with_account("free", remove)
 }

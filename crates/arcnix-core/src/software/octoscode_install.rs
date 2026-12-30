@@ -480,6 +480,7 @@ mod tests {
             home: "/home/a".into(),
             unfinished: false,
             leftover: None,
+            recorded: false,
             blocked: false,
             checked: false,
             system: "Linux".into(),

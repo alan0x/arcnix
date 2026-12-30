@@ -4931,7 +4931,8 @@ Arcnix 提供版本 {version}。	Version {version} is available from Arcnix.
 此账号中的程序与你选择此操作时不同。未做任何更改。请重新查看应用中心的 Octoscode 页面。	What this account has is not what it was when you chose this. Nothing was changed. Look at Octoscode's page in App Center again.
 将 Octoscode {from} 更新到版本 {to} 的操作仍在此账号中运行，或曾被中断。	The update of Octoscode {from} to version {to} is still running for this account, or was cut off.
 将 Octos {from} 更新到版本 {to} 的操作仍在此账号中运行，或曾被中断。	The update of Octos {from} to version {to} is still running for this account, or was cut off.
-更新已经完成。脚本只清理它留下的内容，不会更改其他内容。	It was done. The script clears what it left, and changes nothing else.
+移除 Octoscode {version} 的操作仍在此账号中运行，或曾被中断。	The removal of Octoscode {version} is still running for this account, or was cut off.
+操作已经完成。脚本只清理它留下的内容，不会更改其他内容。	It was done. The script clears what it left, and changes nothing else.
 脚本会撤销此操作。它只处理属于该操作的内容；如果其他人在此期间做了更改，则保留全部内容；如果该操作仍在运行，则会停止。	The script undoes it. It touches only what belongs to it, keeps everything if someone else changed something meanwhile, and stops if it is still running.
 对这些程序的更改正在此账号中运行，或曾被中断，而此版本的 Arcnix 无法识别它。请使用启动它的 Arcnix 版本来完成。在此之前，无法安装或更改任何内容。	A change of these programs is running for this account, or was cut off, and this version of Arcnix does not recognize it. Finish it with the version of Arcnix that started it. Until then nothing can be installed or changed.
 Arcnix 之外	Outside Arcnix
