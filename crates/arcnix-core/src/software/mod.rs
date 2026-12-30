@@ -16,6 +16,7 @@ pub mod nginx_config;
 pub mod nginx_site;
 pub mod octos;
 pub mod octoscode;
+mod octoscode_bundle;
 #[cfg(test)]
 mod octoscode_earlier;
 pub mod octoscode_install;

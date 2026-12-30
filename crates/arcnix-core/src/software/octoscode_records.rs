@@ -263,7 +263,10 @@ pub(super) fn releases() -> impl Iterator<Item = &'static Release> {
     let earlier: &[Release] = &super::octoscode_earlier::RELEASES;
     #[cfg(not(test))]
     let earlier: &[Release] = &[];
-    RELEASES.iter().chain(earlier)
+    RELEASES
+        .iter()
+        .chain(super::octoscode_bundle::BUNDLES.iter())
+        .chain(earlier)
 }
 
 /// Whose a program is.
@@ -436,7 +439,7 @@ mod tests {
 
     #[test]
     fn the_releases_are_whole() {
-        for release in &RELEASES {
+        for release in releases() {
             let name = release.component.name();
             assert!(release.files.iter().any(|(file, _)| *file == name));
             for digest in release.files.iter().map(|(_, digest)| *digest) {

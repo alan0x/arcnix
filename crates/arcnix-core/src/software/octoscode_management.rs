@@ -245,6 +245,8 @@ impl Found {
         if version.ok_or(Hold::Unverified)? != &from.release.version().ok_or(Hold::Unrecognized)? {
             return Err(Hold::Mismatch);
         }
+        // A compatibility build provides just the runtime, sandbox helper and catalog.
+        // Never replace an existing full distribution (and its extra tools) with it.
         let to = package(component, &self.machine)
             .filter(|_| self.system == "Linux")
             .ok_or(Hold::Platform)?;
@@ -265,7 +267,14 @@ impl Found {
     /// that; `None` when either is not known.
     pub fn compared(&self, component: Component) -> Option<(&'static str, Ordering)> {
         let there = self.program(component)?.version.as_ref()?;
-        let ours = package(component, &self.machine).filter(|_| self.system == "Linux")?;
+        let mut ours = package(component, &self.machine).filter(|_| self.system == "Linux")?;
+        if let Some(installed) = self.program(component)?.owner.release()
+            && installed.bundled()
+            && installed.machine == self.machine
+            && installed.version()? > ours.version()?
+        {
+            ours = installed;
+        }
         Some((ours.version, ours.version()?.cmp(there)))
     }
 }
@@ -1357,6 +1366,21 @@ pub(super) mod tests {
         for release in &RELEASES {
             assert!(release.version().is_some());
         }
+    }
+
+    #[test]
+    fn compatibility_builds_neither_replace_a_full_install_nor_downgrade() {
+        let runtime = &super::super::octoscode_bundle::BUNDLES[0];
+        let mut f = found(Owner::External, Owner::Managed(ours(runtime)));
+        f.glibc = Some((2, 35));
+        assert_eq!(f.update(Component::Octos), Err(Hold::Current));
+        assert_eq!(
+            f.compared(Component::Octos),
+            Some(("2.1.0", Ordering::Equal))
+        );
+        let mut full = found(Owner::External, Owner::Managed(ours(&RELEASES[2])));
+        full.glibc = Some((2, 35));
+        assert_eq!(full.update(Component::Octos), Err(Hold::Current));
     }
 
     #[test]

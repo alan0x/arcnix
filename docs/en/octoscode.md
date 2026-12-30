@@ -25,11 +25,13 @@ They share no key, conversation, process or approval. Arcnix does not supervise 
 | Server | Find and open | Install |
 | --- | --- | --- |
 | Linux, x86-64 or ARM64, glibc 2.38 or later (Ubuntu 24.04, Debian 13) | Yes | Yes |
-| The same with glibc 2.35 to 2.37 (Ubuntu 22.04) | Yes | Only Octoscode, where a suitable Octos is already there |
+| The same with glibc 2.35 to 2.37 (Ubuntu 22.04) | Yes | Both programs with the compatibility build. Otherwise, Octoscode only if a suitable Octos is present |
 | Older Linux, or musl such as Alpine | Yes, if you installed it yourself | No |
 | macOS | Implemented, awaiting verification on a macOS server | No |
 
 Installing both programs requires 700,000 KiB of free space, `curl` or `wget`, `tar`, `gzip`, `xz` and `sha256sum`. The server downloads up to 110 MB from GitHub. It must allow a terminal, and the installation folders must be on the same file system as your home folder.
+
+On Ubuntu 22.04, a test build with the compatibility package sends the 52–57 MiB Octos 2.1.0 archive over SSH with the script in one private file when you choose **Put in terminal**. Wait for the new tab. Installation still requires Enter. The script checks SHA-256 digests and downloads Octoscode from GitHub if missing. The compatibility package contains the runtime, sandbox helper and model catalog for Octoscode. It omits standalone extras and never replaces an existing Octos installation.
 
 ## Install it
 

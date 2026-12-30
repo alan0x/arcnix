@@ -586,6 +586,24 @@ pub fn for_container(container: &Container) -> Option<App> {
     }
 }
 
+/// A failed optional source does not block unrelated catalog entries.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DockerIssue {
+    Permission,
+    Unavailable,
+    Compose,
+}
+
+impl DockerIssue {
+    fn from_error(message: &str) -> Self {
+        if message.to_ascii_lowercase().contains("permission denied") {
+            Self::Permission
+        } else {
+            Self::Unavailable
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Inventory {
     pub manager: Manager,
@@ -597,6 +615,7 @@ pub struct Inventory {
     pub sudo_available: bool,
     pub hosted_tasks: bool,
     pub docker_cli: bool,
+    pub docker_issue: Option<DockerIssue>,
     pub compose_ready: bool,
     native_candidates: Vec<String>,
     snap_candidates: Vec<String>,
@@ -671,6 +690,7 @@ pub(super) fn native_inventory(remote: &RemoteSession) -> anyhow::Result<Invento
         sudo_available: env.sudo_available,
         hosted_tasks: false,
         docker_cli: apps.docker,
+        docker_issue: None,
         compose_ready: false,
         native_candidates: vec![],
         snap_candidates: vec![],
@@ -693,7 +713,9 @@ pub(super) fn native_inventory(remote: &RemoteSession) -> anyhow::Result<Invento
                     .filter(|container| for_container(container).is_some())
                     .collect()
             }
-            Err(error) => result.errors.push(format!("Docker: {error:#}")),
+            Err(error) => {
+                result.docker_issue = Some(DockerIssue::from_error(&format!("{error:#}")))
+            }
         }
     }
     Ok(result)
@@ -712,6 +734,7 @@ pub fn inventory(remote: &RemoteSession) -> anyhow::Result<Inventory> {
         sudo_available: env.sudo_available,
         hosted_tasks: crate::automation::remote_tasks::preflight(remote).is_ok(),
         docker_cli: apps.docker,
+        docker_issue: None,
         compose_ready: false,
         native_candidates: vec![],
         snap_candidates: vec![],
@@ -755,7 +778,7 @@ pub fn inventory(remote: &RemoteSession) -> anyhow::Result<Inventory> {
                 compose_root = projects.root;
                 result.projects = projects.entries;
             }
-            Err(e) => result.errors.push(format!("Compose: {e:#}")),
+            Err(_) => result.docker_issue = Some(DockerIssue::Compose),
         }
     }
     if apps.docker {
@@ -782,7 +805,7 @@ pub fn inventory(remote: &RemoteSession) -> anyhow::Result<Inventory> {
                     })
                     .collect();
             }
-            Err(e) => result.errors.push(format!("Docker: {e:#}")),
+            Err(e) => result.docker_issue = Some(DockerIssue::from_error(&format!("{e:#}"))),
         }
     }
     Ok(result)
@@ -790,6 +813,20 @@ pub fn inventory(remote: &RemoteSession) -> anyhow::Result<Inventory> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn docker_access_denied_is_distinct_from_a_stopped_daemon() {
+        assert_eq!(
+            DockerIssue::from_error(
+                "Docker command failed (1): dial unix /var/run/docker.sock: connect: permission denied"
+            ),
+            DockerIssue::Permission
+        );
+        assert_eq!(
+            DockerIssue::from_error("Cannot connect to the Docker daemon"),
+            DockerIssue::Unavailable
+        );
+    }
 
     #[test]
     fn container_identity_matches_nginx_repositories_and_ignores_names_and_private_images() {

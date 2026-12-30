@@ -4,9 +4,9 @@
 //! home folder and types the line that runs it into a terminal; only the person starts it. It needs
 //! no sudo, and nothing in it comes from a server's answer but which of the fixed packages apply.
 //!
-//! - The packages are fixed: these versions, from their publisher's releases, with these SHA-256
+//! - Packages are fixed to the publisher's releases or a bundled Octos build, with these SHA-256
 //!   digests. Nothing is unpacked or run before its digest matches.
-//! - Everything is downloaded, checked and tried in a folder of its own first.
+//! - Everything is checked and tried in a folder of its own first.
 //! - Files are put in place as hard links, which the system refuses to make over anything that is
 //!   there, whenever it appeared. If one can't be made, those that were are taken back, and only
 //!   those: a file is removed only while it is still the very file this script made.
@@ -26,6 +26,7 @@ use anyhow::{Context, Result, ensure};
 use semver::Version;
 
 use super::octoscode::{Backend, Found, PATH_MAX_BYTES, valid_path};
+use super::octoscode_bundle as bundle;
 use super::octoscode_records::{self as records, Component, RELEASES, Release};
 use crate::automation::remote_tasks::quote;
 use crate::automation::script_bundles::hash;
@@ -107,6 +108,12 @@ pub struct Installation {
     pub script: String,
     pub octoscode: bool,
     pub octos: bool,
+}
+
+impl Installation {
+    pub fn bundled(&self) -> bool {
+        bundle::payload(&self.script).is_some()
+    }
 }
 
 /// Parts of the scripts that are the same in all of them. Each script has a `fail` of its own.
@@ -244,11 +251,50 @@ record() {
 check_free() {
 "#;
 
+impl Release {
+    pub(super) fn minimum_glibc(&self) -> (u32, u32) {
+        if self.component == Component::Octos && !self.bundled() {
+            OCTOS_GLIBC
+        } else {
+            OCTOSCODE_GLIBC
+        }
+    }
+}
+
 impl Found {
+    /// Preserve the publisher's package where it works. On glibc 2.35–2.37 only,
+    /// a client carrying the pinned build can also install the server.
+    pub fn install_package(&self, component: Component) -> Option<&'static Release> {
+        self.select_package(component, bundle::available)
+    }
+
+    fn select_package(
+        &self,
+        component: Component,
+        available: impl FnOnce(&str) -> Option<&'static Release>,
+    ) -> Option<&'static Release> {
+        if self.system != "Linux" {
+            return None;
+        }
+        if component == Component::Octos
+            && self.glibc.is_some_and(|v| v < OCTOS_GLIBC)
+            && let Some(release) = available(&self.machine)
+        {
+            return Some(release);
+        }
+        package(component, &self.machine)
+    }
+
     /// What installing the missing programs needs; `None` when none is missing.
     pub fn requirements(&self) -> Option<Requirements> {
         let (octoscode, octos) = (self.octoscode.is_none(), self.octos.is_none());
-        (octoscode || octos).then(|| Requirements::new(octoscode, octos))
+        (octoscode || octos).then(|| {
+            let mut needs = Requirements::new(octoscode, octos);
+            if octos && let Some(runtime) = self.install_package(Component::Octos) {
+                needs.glibc = runtime.minimum_glibc();
+            }
+            needs
+        })
     }
 
     /// The installation of what is missing here, or why there is none.
@@ -260,14 +306,13 @@ impl Found {
         if self.backend() == Backend::Old {
             return Err(Refusal::OldOctos);
         }
-        let package = |component| {
-            (self.system == "Linux")
-                .then(|| package(component, &self.machine))
-                .flatten()
-                .ok_or(Refusal::Platform)
-        };
+        let package = |component| self.install_package(component).ok_or(Refusal::Platform);
         let packages = (package(Component::Octoscode)?, package(Component::Octos)?);
-        let needed = Requirements::new(octoscode, octos).glibc;
+        let needed = if octos {
+            packages.1.minimum_glibc()
+        } else {
+            packages.0.minimum_glibc()
+        };
         if self.glibc.is_none_or(|glibc| glibc < needed) {
             return Err(Refusal::Glibc);
         }
@@ -307,21 +352,39 @@ pub(super) fn address(release: &Release) -> String {
 pub(super) fn unpack(release: &Release, to: &str) -> String {
     let (version, archive) = (release.version, release.archive);
     let target = records::target(release.machine);
-    let (address, files) = (address(release), release.digests());
+    let files = release.digests();
     let checked = format!(
         "(cd \"{to}\" && sha256sum -c - >/dev/null) <<'END' || fail \"the unpacked files are not the expected ones\"\n{files}END\n"
     );
     match release.component {
-        Component::Octos => format!(
-            r#"
+        Component::Octos => {
+            let source = if release.bundled() {
+                format!(
+                    r#"{}
+cat > "{to}.tar.gz" || fail "the Octos package could not be read"
+echo "{archive}  {to}.tar.gz" | sha256sum -c - || fail "the bundled Octos package is not the expected file""#,
+                    bundle::marker(release)
+                )
+            } else {
+                format!(
+                    "fetch {} \\\n    {archive} \\\n    \"{to}.tar.gz\"",
+                    address(release)
+                )
+            };
+            let check = if release.bundled() {
+                format!("grep -Fx \"octos {version}\"")
+            } else {
+                format!("grep -F \"octos {version} \"")
+            };
+            format!(
+                r#"
 # The Octos server and its tools.
-fetch {address} \
-    {archive} \
-    "{to}.tar.gz"
+{source}
 tar -xzf "{to}.tar.gz" -C "{to}" --no-same-owner
-"{to}/octos" --version | grep -F "octos {version} " || fail "Octos does not run here"
-{checked}"#
-        ),
+{checked}"{to}/octos" --version | {check} || fail "Octos does not run here"
+"#
+            )
+        }
         Component::Octoscode => format!(
             r#"
 # Octoscode.
@@ -329,8 +392,9 @@ fetch {address} \
     {archive} \
     "{to}.tar.xz"
 tar -xJf "{to}.tar.xz" -C "{to}" --no-same-owner --strip-components=1 octoscode-{target}/octoscode
-"{to}/octoscode" --version | grep -F "octoscode {version} " || fail "Octoscode does not run here"
-{checked}"#
+{checked}"{to}/octoscode" --version | grep -F "octoscode {version} " || fail "Octoscode does not run here"
+"#,
+            address = address(release)
         ),
     }
 }
@@ -346,6 +410,7 @@ pub(super) fn script(octoscode: Option<&Release>, octos: Option<&Release>) -> St
     // Those of every package there was: what is gone may have been an older one.
     let known: Vec<String> = RELEASES
         .iter()
+        .chain(bundle::BUNDLES.iter())
         .filter(|release| {
             [octoscode, octos]
                 .into_iter()
@@ -402,8 +467,11 @@ locked=yes
 # Before anything is downloaded.
 check_free
 "#;
+    if octoscode.is_some() || !octos.is_some_and(Release::bundled) {
+        out += "command -v curl >/dev/null || command -v wget >/dev/null || fail \"curl or wget is needed\"\n";
+    }
     out += &format!(
-        "command -v curl >/dev/null || command -v wget >/dev/null || fail \"curl or wget is needed\"\nfor tool in {}; do command -v \"$tool\" >/dev/null || fail \"$tool is needed\"; done\n",
+        "for tool in {}; do command -v \"$tool\" >/dev/null || fail \"$tool is needed\"; done\n",
         needs.tools.join(" ")
     );
     out += &format!(
@@ -449,6 +517,9 @@ const RUN: &str = r#"script=$(cat "$1"); if [ "$(printf "%s\n" "$script" | sha25
 /// Puts the reviewed script in a new file only this account can read, and gives the line that
 /// checks the file, removes it and runs what was checked. Nothing is changed by this.
 pub fn stage(remote: &RemoteSession, script: &str) -> Result<String> {
+    if let Some(release) = bundle::payload(script) {
+        return bundle::stage(remote, script, release);
+    }
     let command = format!(
         "# arcnix:octoscode:stage\nsh -c {}",
         quote(&format!(
@@ -465,11 +536,15 @@ pub fn stage(remote: &RemoteSession, script: &str) -> Result<String> {
     run_line(&output.stdout, script).context("Invalid script path")
 }
 
-fn run_line(path: &str, script: &str) -> Option<String> {
+pub(super) fn valid_stage_path(path: &str) -> bool {
     let named = path
         .rsplit_once('/')
         .is_some_and(|(_, name)| name.starts_with(".arcnix-octoscode."));
-    (named && valid_path(path) && path.len() < PATH_MAX_BYTES / 2).then(|| {
+    named && valid_path(path) && path.len() < PATH_MAX_BYTES / 2
+}
+
+fn run_line(path: &str, script: &str) -> Option<String> {
+    valid_stage_path(path).then(|| {
         format!(
             "sh -c {} octoscode-install {} {}",
             quote(RUN),
@@ -509,6 +584,45 @@ mod tests {
             version: None,
             owner: Default::default(),
         })
+    }
+
+    #[test]
+    fn jammy_uses_only_a_matching_bundled_runtime() {
+        let available = |machine: &str| bundle::BUNDLES.iter().find(|r| r.machine == machine);
+        for machine in ["x86_64", "aarch64"] {
+            for minor in [35, 36, 37, 38, 39] {
+                let f = found(machine, Some((2, minor)));
+                let code = f.select_package(Component::Octoscode, available).unwrap();
+                let runtime = f.select_package(Component::Octos, available).unwrap();
+                assert_eq!(runtime.machine, machine);
+                assert_eq!(runtime.bundled(), minor < 38);
+                assert!(!code.bundled());
+                let script = script(Some(code), Some(runtime));
+                assert_eq!(bundle::payload(&script), (minor < 38).then_some(runtime));
+                assert_eq!(script.contains("octos-bundle-"), minor >= 38);
+                assert!(script.contains(runtime.archive));
+                assert!(!script.contains("octos/releases/download/v2.1.0"));
+                assert_eq!(
+                    runtime.minimum_glibc(),
+                    if minor < 38 { (2, 35) } else { (2, 38) }
+                );
+                assert_eq!(
+                    f.select_package(Component::Octos, |_| None)
+                        .unwrap()
+                        .minimum_glibc(),
+                    (2, 38)
+                );
+            }
+        }
+        assert!(
+            found("armv7l", Some((2, 35)))
+                .select_package(Component::Octos, available)
+                .is_none()
+        );
+        assert_eq!(
+            found("x86_64", Some((2, 34))).installation(),
+            Err(Refusal::Glibc)
+        );
     }
 
     #[test]

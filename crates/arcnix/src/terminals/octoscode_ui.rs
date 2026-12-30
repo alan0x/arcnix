@@ -45,10 +45,11 @@ const START: &str =
     "Arcnix types this command into a new terminal tab. Press Enter there to start Octoscode.";
 
 const INSTALLS: &str = "Arcnix can install the missing programs for this account, in its home folder. They are fixed versions from the publisher's releases on GitHub, checked against the SHA-256 digests in the script. This server downloads up to 110 MB.";
+const BUNDLED: &str = "Arcnix will send its Octos 2.1.0 compatibility build over SSH with the script when you choose Put in terminal. The script verifies its SHA-256 digest before unpacking. If Octoscode is missing, the server downloads it from GitHub.";
 const INSTALL_LIMITS: &str = "The script needs no administrator access, starts no service, changes no shell profile and replaces no program and no file it does not know. It does not set up an AI provider key. It leaves a record of the files it installed in ~/.arcnix/user-apps/octoscode, so that Arcnix can tell them from others later.";
 const INSTALL_START: &str = "Read the script first. Arcnix saves it as a private file in the home folder and types a line into a new terminal tab. The line checks that the file is still this script, then runs it. Press Enter there to install, then choose Look again in App Center.";
 const NO_PLATFORM: &str = "Arcnix has no Octoscode installation for this system. Install it on the server as its publisher describes.";
-const NO_GLIBC: &str = "Arcnix cannot install the missing programs here: the published packages need a newer system, such as Ubuntu 24.04 or Debian 13.";
+const NO_GLIBC: &str = "Arcnix could not confirm a compatible glibc version. Check the server version and requirements in App Center.";
 pub(crate) const UNFINISHED: &str = "An operation may still be running or may have stopped early. Check the server terminals and installation records before retrying. Leave ~/.arcnix/user-apps/octoscode/lock in place until you confirm it is stale.";
 const RECORDS: &str = "Arcnix cannot verify the folder ~/.arcnix/user-apps/octoscode or its contents for this account. Installation is paused. Keep the files in place and check their origin.";
 const PLAN_CHANGED: &str =
@@ -1001,9 +1002,12 @@ fn body(ui: &Ui) -> impl Widget + use<> {
         }),
         when(state.map(|s| s.octoscode.plan.is_some()), move || {
             col().class("form-stack").fill((
-                when(state.map(|s| !changing(s)), || {
+                when(state.map(|s| !changing(s)), move || {
                     col().class("form-stack").fill((
-                        text().content(i18n::bind(INSTALLS)),
+                        text().content(i18n::bind(state.map(|s| {
+                            let bundled = matches!(&s.octoscode.plan, Some(Plan::Install(installation)) if installation.bundled());
+                            if bundled { BUNDLED } else { INSTALLS }.to_owned()
+                        }))),
                         text().content(i18n::bind(INSTALL_LIMITS)),
                     ))
                 }),
@@ -2588,6 +2592,7 @@ mod tests {
             OLD_BACKEND,
             START,
             INSTALLS,
+            BUNDLED,
             INSTALL_LIMITS,
             INSTALL_START,
             NO_PLATFORM,

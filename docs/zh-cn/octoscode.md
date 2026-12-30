@@ -25,11 +25,13 @@ cargo run --locked -p arcnix --features octoscode
 | 服务器 | 查找和打开 | 安装 |
 | --- | --- | --- |
 | Linux，x86-64 或 ARM64，glibc 2.38 或更高版本（Ubuntu 24.04、Debian 13） | 支持 | 支持 |
-| 同上，glibc 2.35 至 2.37（Ubuntu 22.04） | 支持 | 仅限 Octoscode，且已有合适的 Octos |
+| 同上，glibc 2.35 至 2.37（Ubuntu 22.04） | 支持 | 带兼容包的测试版支持同时安装。其他版本需要已有可用的 Octos |
 | 更旧的 Linux，或使用 musl 的系统（如 Alpine） | 自行安装后支持 | 不支持 |
 | macOS | 已实现，尚待 macOS 服务器实机验证 | 不支持 |
 
 同时安装两个程序需要 700,000 KiB 可用空间，以及 `curl` 或 `wget`、`tar`、`gzip`、`xz` 和 `sha256sum`。服务器会从 GitHub 下载最多 110 MB。服务器必须允许使用终端，安装目录和主目录必须位于同一文件系统。
+
+在 Ubuntu 22.04 上，带兼容包的 Arcnix 测试版会在选择**放入终端**时，通过 SSH 将约 52–57 MiB 的 Octos 2.1.0 兼容包和脚本写入同一个私有文件。请等待新标签页出现，在按 Enter 前不会安装。脚本会核对 SHA-256 摘要，缺少的 Octoscode 仍由服务器从 GitHub 下载。兼容包包含运行 Octoscode 所需的 Octos、沙箱助手和模型目录，不含独立的附加工具，不会替换已有的 Octos。
 
 ## 安装
 

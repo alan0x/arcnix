@@ -1,4 +1,6 @@
-use arcnix_core::software::software_catalog::{self as catalog, App, Category, Inventory};
+use arcnix_core::software::software_catalog::{
+    self as catalog, App, Category, DockerIssue, Inventory,
+};
 use arcnix_core::software::software_install::{self, Source};
 use arcnix_core::software::user_apps;
 
@@ -19,6 +21,41 @@ pub(crate) struct AppCenterState {
     pub pending: Option<u64>,
     pub error: String,
     pub all_packages: bool,
+}
+impl AppCenterState {
+    fn shows_docker(&self) -> bool {
+        match self.view {
+            0 => self.compose_only || self.category == Some(Category::Containers),
+            2 => self
+                .selected
+                .and_then(catalog::get)
+                .is_some_and(|app| app.id == "docker" || app.compose.is_some()),
+            _ => false,
+        }
+    }
+
+    fn notice(&self) -> String {
+        let mut message = self.error.clone();
+        if self.pending.is_none()
+            && self.shows_docker()
+            && let Some(issue) = self.inventory.as_ref().and_then(|inv| inv.docker_issue)
+        {
+            let reason = match issue {
+                DockerIssue::Permission => {
+                    "This SSH account cannot access Docker. Docker containers are not shown."
+                }
+                DockerIssue::Unavailable => {
+                    "Cannot reach Docker. Check whether the Docker service is running."
+                }
+                DockerIssue::Compose => "Cannot list Docker Compose projects on this server.",
+            };
+            if !message.is_empty() {
+                message.push('\n');
+            }
+            message.push_str(&i18n::translate(reason));
+        }
+        message
+    }
 }
 #[derive(Clone)]
 enum Item {
@@ -1290,7 +1327,7 @@ pub(crate) fn page(ui: Ui) -> impl Widget {
         )),
         text()
             .class("error app-center-error")
-            .content(state.map(|s| s.software.app_center.error.clone())),
+            .content(state.map(|s| s.software.app_center.notice())),
         when(state.map(|s| s.software.app_center.inventory.as_ref().is_some_and(|inv| software_install::supported(inv.manager) && !inv.manager.uses_native_terminal() && !inv.is_root && !inv.sudo_available)), || {
             text().class("subtle").content(i18n::bind("To change system software, connect with an account that can use sudo or log in as root."))
         }),
@@ -1345,6 +1382,27 @@ mod tests {
         assert!(installations(&s, pgadmin).is_empty());
         // Without a connection there is no window to open, so the card leads to its page.
         assert!(primary(&s, pgadmin) == Primary::Manage);
+    }
+
+    #[test]
+    fn docker_notice_follows_the_current_page_not_the_previous_filter() {
+        let mut center = AppCenterState::default();
+        assert!(!center.shows_docker());
+        center.category = Some(Category::Containers);
+        assert!(center.shows_docker());
+        center.view = 2;
+        center.selected = Some("docker");
+        assert!(center.shows_docker());
+        center.selected = Some("octoscode");
+        center.compose_only = true;
+        assert!(!center.shows_docker());
+        center.error = "APT unavailable".into();
+        assert_eq!(center.notice(), "APT unavailable");
+        center.view = 1;
+        assert!(!center.shows_docker());
+        center.view = 0;
+        center.category = None;
+        assert!(center.shows_docker());
     }
 
     #[test]

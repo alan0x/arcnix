@@ -4876,7 +4876,7 @@ Arcnix 可以在此账号的主文件夹中为其安装缺少的程序。它们�
 该脚本不需要管理员权限，不启动服务，不更改 shell 配置文件，也不替换任何程序或它不认识的文件。它不会设置 AI 服务商密钥。它会在 ~/.arcnix/user-apps/octoscode 中记录所安装的文件，以便 Arcnix 日后将它们与其他文件区分开。	The script needs no administrator access, starts no service, changes no shell profile and replaces no program and no file it does not know. It does not set up an AI provider key. It leaves a record of the files it installed in ~/.arcnix/user-apps/octoscode, so that Arcnix can tell them from others later.
 请先阅读脚本。Arcnix 会将其保存为主文件夹中的私有文件，并在新的终端标签页中输入一行命令。该命令会先检查文件是否仍为此脚本，然后运行它。在其中按 Enter 键进行安装，然后在应用中心选择“重新查找”。	Read the script first. Arcnix saves it as a private file in the home folder and types a line into a new terminal tab. The line checks that the file is still this script, then runs it. Press Enter there to install, then choose Look again in App Center.
 Arcnix 没有适用于此系统的 Octoscode 安装方式。请按照发布者的说明在服务器上安装。	Arcnix has no Octoscode installation for this system. Install it on the server as its publisher describes.
-Arcnix 无法在此安装缺少的程序：已发布的软件包需要更新的系统，例如 Ubuntu 24.04 或 Debian 13。	Arcnix cannot install the missing programs here: the published packages need a newer system, such as Ubuntu 24.04 or Debian 13.
+Arcnix 未能确认兼容的 glibc 版本。请在应用中心查看服务器版本和安装要求。	Arcnix could not confirm a compatible glibc version. Check the server version and requirements in App Center.
 查看安装脚本	Review installation
 放入终端	Put in terminal
 正在检查版本…	Checking the versions…
@@ -4919,7 +4919,7 @@ AI 服务商	AI provider
 Arcnix 提供版本 {version}。	Version {version} is available from Arcnix.
 它比 Arcnix 所安装的版本 {version} 更新。	It is newer than version {version}, which Arcnix installs.
 请按照当初的安装方式更新此副本。	Update this copy the way it was installed.
-较新的版本需要更新的系统，例如 Ubuntu 24.04 或 Debian 13。	The newer version needs a newer system, such as Ubuntu 24.04 or Debian 13.
+此更新要求服务器使用兼容的 glibc 版本。	The update requires a compatible glibc version on the server.
 较新的 Octoscode 需要更新的 Octos。请先更新 Octos。	The newer Octoscode needs a newer Octos. Update Octos first.
 选择“检查版本”，查看 Arcnix 是否提供更新。	Check versions to see whether Arcnix has an update.
 选择“检查版本”，查看 Arcnix 能否更新或移除它。	Check versions to see whether Arcnix can update or remove it.
@@ -4966,3 +4966,12 @@ Arcnix 无法核实此账号的 ~/.arcnix/user-apps/octoscode 文件夹或其中
 文件夹路径过长，或含有制表符等不可见字符。	The folder's path is too long, or has a character in it that does not show, such as a tab.
 终端未报告当前所在的文件夹，因此 Octoscode 将从主文件夹启动。若要从其他文件夹启动，请输入其路径。	The terminal did not say which folder it is in, so Octoscode will start in the home folder. Enter another one to start there.
 在此文件夹中打开 Octoscode	Open Octoscode in this folder
+当前 SSH 账号没有访问 Docker 的权限，无法显示 Docker 容器。	This SSH account cannot access Docker. Docker containers are not shown.
+无法连接 Docker，请检查 Docker 服务是否正在运行。	Cannot reach Docker. Check whether the Docker service is running.
+无法列出此服务器上的 Docker Compose 项目。	Cannot list Docker Compose projects on this server.
+这些程序：tar、gzip 和 sha256sum。	These programs: tar, gzip and sha256sum.
+此服务器检测到的版本为 glibc {glibc}。	Detected on this server: glibc {glibc}.
+未能确定此服务器的 glibc 版本。	Could not determine this server's glibc version.
+选择“放入终端”时，Arcnix 将通过 SSH 发送安装脚本和随附的 Octos 2.1.0 兼容包。脚本会在解压前校验 SHA-256 摘要。若缺少 Octoscode，服务器会从 GitHub 下载。	Arcnix will send its Octos 2.1.0 compatibility build over SSH with the script when you choose Put in terminal. The script verifies its SHA-256 digest before unpacking. If Octoscode is missing, the server downloads it from GitHub.
+Arcnix 通过 SSH 发送 Octos 2.1.0，服务器从 GitHub 下载 Octoscode。	Arcnix sends Octos 2.1.0 over SSH. The server downloads Octoscode from GitHub.
+Arcnix 通过 SSH 发送 Octos 2.1.0。	Arcnix sends Octos 2.1.0 over SSH.

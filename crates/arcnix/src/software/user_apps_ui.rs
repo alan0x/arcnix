@@ -7,7 +7,9 @@
 use std::cmp::Ordering;
 
 use arcnix_core::software::octoscode::{Found, Program};
-use arcnix_core::software::octoscode_install::{OCTOS_VERSION, OCTOSCODE_VERSION, Refusal};
+#[cfg(test)]
+use arcnix_core::software::octoscode_install::OCTOSCODE_VERSION;
+use arcnix_core::software::octoscode_install::Refusal;
 use arcnix_core::software::octoscode_management::{Hold, Task};
 use arcnix_core::software::octoscode_records::{Component, Owner};
 use arcnix_core::software::user_apps::{Action, Decision, Status, UserApp};
@@ -23,6 +25,9 @@ const AVAILABLE_OUTSIDE: &str = "Available to the current SSH account. Installed
 const AVAILABLE_TO: &str = "Available to the current SSH account.";
 const RUNS_IN: &str = "A new terminal tab. It starts when you press Enter there.";
 const AI_PROVIDER: &str = "Set up in Octoscode, with a key of its own that stays on this server. Copilot's provider, key, approvals and conversations are not shared with it.";
+const BUNDLED_BOTH: &str =
+    "Arcnix sends Octos 2.1.0 over SSH. The server downloads Octoscode from GitHub.";
+const BUNDLED_ONLY: &str = "Arcnix sends Octos 2.1.0 over SSH.";
 const SOURCE: &str = "The publisher's releases on GitHub, downloaded by this server.";
 const EXTERNAL: &str =
     "Installed outside Arcnix. Arcnix can open it, and does not update or remove it.";
@@ -38,8 +43,7 @@ const OCTOS_STAYS: &str =
     "Arcnix does not remove Octos, since other programs of this account may use it.";
 const SAME_VERSION: &str = "This is the version that Arcnix installs.";
 const UPDATE_OUTSIDE: &str = "Update this copy the way it was installed.";
-const UPDATE_GLIBC: &str =
-    "The newer version needs a newer system, such as Ubuntu 24.04 or Debian 13.";
+const UPDATE_GLIBC: &str = "The update requires a compatible glibc version on the server.";
 const UPDATE_OCTOS_FIRST: &str = "The newer Octoscode needs a newer Octos. Update Octos first.";
 const WAITING: &str = "The script is in a terminal tab and runs once you press Enter there. When it is done, choose Look again. If you did not run it, you can delete the file ~/.arcnix-octoscode.* it left in the home folder.";
 
@@ -300,10 +304,10 @@ fn component(s: &State, component: Component) -> Vec<String> {
         }
         return lines;
     }
-    let version = match component {
-        Component::Octoscode => OCTOSCODE_VERSION,
-        Component::Octos => OCTOS_VERSION,
+    let Some(package) = found.install_package(component) else {
+        return vec!["Not installed".into()];
     };
+    let version = package.version;
     let home = if found.home.is_empty() {
         "~"
     } else {
@@ -320,17 +324,30 @@ fn component(s: &State, component: Component) -> Vec<String> {
 
 /// What the installation needs, for what is missing here.
 fn requirements(s: &State) -> Vec<String> {
-    let found = s.octoscode_discovery.found();
-    let Some(needs) = found.and_then(|found| found.requirements()) else {
+    let Some(found) = s.octoscode_discovery.found() else {
+        return Vec::new();
+    };
+    let Some(needs) = found.requirements() else {
         return Vec::new();
     };
     let ((major, minor), space) = (needs.glibc, needs.space_kib);
     let tools = match needs.tools {
         ["tar", "xz"] => "These programs: curl or wget, tar and xz.",
+        ["tar", "gzip"]
+            if found
+                .install_package(Component::Octos)
+                .is_some_and(|r| r.bundled()) =>
+        {
+            "These programs: tar, gzip and sha256sum."
+        }
         ["tar", "gzip"] => "These programs: curl or wget, tar and gzip.",
         _ => "These programs: curl or wget, tar, gzip and xz.",
     };
     vec![
+        match found.glibc {
+            Some((major, minor)) => format!("Detected on this server: glibc {major}.{minor}."),
+            None => "Could not determine this server's glibc version.".into(),
+        },
         format!(
             "Linux on x86-64 or ARM64 with glibc {major}.{minor} or later, and {space} KiB of free space."
         ),
@@ -439,9 +456,19 @@ fn octoscode_details(ui: Ui) -> impl Widget {
                 component(s, Component::Octos)
             }),
             fact(state, "Download", |s| {
-                let found = s.octoscode_discovery.found();
-                let installs = found.is_some_and(|found| found.installation().is_ok());
-                installs.then(|| SOURCE.to_owned()).into_iter().collect()
+                let Some(install) = s
+                    .octoscode_discovery
+                    .found()
+                    .and_then(|f| f.installation().ok())
+                else {
+                    return Vec::new();
+                };
+                let source = match (install.bundled(), install.octoscode) {
+                    (true, true) => BUNDLED_BOTH,
+                    (true, false) => BUNDLED_ONLY,
+                    (false, _) => SOURCE,
+                };
+                vec![source.to_owned()]
             }),
             fact(state, "Requirements", requirements),
             fact(state, "AI provider", one(AI_PROVIDER)),
@@ -861,6 +888,10 @@ pub(crate) mod tests {
             RUNS_IN,
             AI_PROVIDER,
             SOURCE,
+            BUNDLED_BOTH,
+            BUNDLED_ONLY,
+            "These programs: tar, gzip and sha256sum.",
+            "Could not determine this server's glibc version.",
             EXTERNAL,
             RECORDED,
             MANAGED,
@@ -918,7 +949,9 @@ pub(crate) mod tests {
             let chinese = crate::i18n::translate_for(text, Language::SimplifiedChinese);
             assert_ne!(chinese, text, "not translated");
         }
-        let requirements = crate::i18n::translate_for(&shown[1], Language::SimplifiedChinese);
+        let detected = crate::i18n::translate_for(&shown[1], Language::SimplifiedChinese);
+        assert!(detected.contains("glibc 2.39"));
+        let requirements = crate::i18n::translate_for(&shown[2], Language::SimplifiedChinese);
         assert!(requirements.contains("glibc 2.38 ") && requirements.contains("700000 KiB"));
     }
 }
