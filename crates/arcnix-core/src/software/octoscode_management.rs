@@ -17,6 +17,8 @@
 //!   that is running from one that was cut off. Nothing is ever told from the time that passed.
 //! - The record, every file and the running programs are looked at before anything is downloaded,
 //!   and again right before anything is changed. If one is not as expected, nothing is changed.
+//! - A script is for the very installation, or the very change, that the person read about, by the
+//!   random name in its record or journal. The same version installed again is another one.
 //! - Every folder on the way to the records and to the programs has to be a plain one of this
 //!   account, each time something is looked at or moved. Behind a link, the same path is of other
 //!   files, even if they are the same byte for byte.
@@ -49,7 +51,7 @@ use serde::Deserialize;
 
 use super::octoscode::{Backend, Found};
 use super::octoscode_install::{FETCH, Installation, RECORD_SUM, Requirements, package, unpack};
-use super::octoscode_records::{self as records, Component, Owner, Release};
+use super::octoscode_records::{self as records, Component, Id, Installed, Owner, Release};
 
 /// The only layout of a journal so far.
 const SCHEMA: u32 = 1;
@@ -57,7 +59,7 @@ const SCHEMA: u32 = 1;
 /// A newer version for a program that Arcnix installed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Update {
-    pub from: &'static Release,
+    pub from: Installed,
     pub to: &'static Release,
 }
 
@@ -65,7 +67,7 @@ pub struct Update {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
     Update(Update),
-    Removal(&'static Release),
+    Removal(Installed),
 }
 
 /// Why Arcnix offers no change to a program.
@@ -114,6 +116,8 @@ pub enum Step {
 pub struct Interrupted {
     pub change: Change,
     pub step: Step,
+    /// Which one: another run of the same change is not what the person read about.
+    pub id: Id,
 }
 
 /// What there is of a change that did not end yet.
@@ -134,6 +138,9 @@ struct Journal {
     /// `null` for a removal.
     to: Option<String>,
     target: String,
+    /// The installation it changes, as the record of that names it.
+    installed: String,
+    /// The change itself, and the installation it makes.
     install_id: String,
     uid: u32,
     step: Step,
@@ -146,7 +153,7 @@ impl Leftover {
 
     fn known(journal: &str, uid: Option<u32>) -> Option<Interrupted> {
         let journal: Journal = serde_json::from_str(journal).ok()?;
-        if journal.schema != SCHEMA || journal.install_id.is_empty() || Some(journal.uid) != uid {
+        if journal.schema != SCHEMA || Some(journal.uid) != uid {
             return None;
         }
         let release = |version: &str| {
@@ -156,18 +163,24 @@ impl Leftover {
                     && records::target(release.machine) == journal.target
             })
         };
-        let from = release(&journal.from)?;
+        let from = Installed {
+            release: release(&journal.from)?,
+            id: Id::new(&journal.installed)?,
+        };
         let change = match (&*journal.operation, &journal.to) {
             ("update", Some(to)) => Change::Update(Update {
                 from,
                 to: release(to)?,
             }),
-            ("remove", None) if from.component == Component::Octoscode => Change::Removal(from),
+            ("remove", None) if from.release.component == Component::Octoscode => {
+                Change::Removal(from)
+            }
             _ => return None,
         };
         Some(Interrupted {
             change,
             step: journal.step,
+            id: Id::new(&journal.install_id)?,
         })
     }
 }
@@ -188,28 +201,29 @@ impl Found {
     /// The program, as far as Arcnix installed it, its files are still those, and nothing else is
     /// changing it: what a change of any kind takes for granted. The change itself looks at all of
     /// it again.
-    fn managed(&self, component: Component) -> Result<&'static Release, Hold> {
+    fn managed(&self, component: Component) -> Result<Installed, Hold> {
         let program = self.program(component).ok_or(Hold::Missing)?;
-        let release = match program.owner {
+        let installed = match program.owner {
             Owner::External => return Err(Hold::External),
             Owner::Recorded(_) => return Err(Hold::Unverified),
             Owner::Mismatch => return Err(Hold::Mismatch),
             Owner::Elsewhere => return Err(Hold::Elsewhere),
             Owner::Unrecognized => return Err(Hold::Unrecognized),
-            Owner::Managed(release) => release,
+            Owner::Managed(installed) => installed,
         };
+        let release = installed.release;
         if release.component != component || release.machine != self.machine {
             return Err(Hold::Mismatch);
         }
         if self.unfinished || self.leftover.is_some() {
             return Err(Hold::Unfinished);
         }
-        Ok(release)
+        Ok(installed)
     }
 
     /// The removal Arcnix has for Octoscode, or why there is none. It goes by the files alone: one
     /// that does not start any more, and so says no version, can be removed too.
-    pub fn removal(&self) -> Result<&'static Release, Hold> {
+    pub fn removal(&self) -> Result<Installed, Hold> {
         self.managed(Component::Octoscode)
     }
 
@@ -217,13 +231,13 @@ impl Found {
     pub fn update(&self, component: Component) -> Result<Update, Hold> {
         let from = self.managed(component)?;
         let version = self.program(component).and_then(|p| p.version.as_ref());
-        if version.ok_or(Hold::Unverified)? != &from.version().ok_or(Hold::Unrecognized)? {
+        if version.ok_or(Hold::Unverified)? != &from.release.version().ok_or(Hold::Unrecognized)? {
             return Err(Hold::Mismatch);
         }
         let to = package(component, &self.machine)
             .filter(|_| self.system == "Linux")
             .ok_or(Hold::Platform)?;
-        if to.version().cmp(&from.version()) != Ordering::Greater {
+        if to.version().cmp(&from.release.version()) != Ordering::Greater {
             return Err(Hold::Current);
         }
         let needed = component.requirements().glibc;
@@ -255,6 +269,9 @@ journal="$store/transaction.json"
 change="$store/change"
 old='{old}'
 new='{new}'
+# What the installation you read about is named in its record, and what this change is in its journal.
+installed='{installed}'
+install_id='{id}'
 # How far this came, as the journal says it. Nothing was begun while it is empty.
 at='' draft='' locked='' careful=''
 fail() { echo "{failed}: $*" >&2; exit 1; }
@@ -292,9 +309,12 @@ check_folders() {
     fault=$(folders_fault)
     [ -z "$fault" ] || fail "$fault. It has to be a plain folder of this account"
 }
-{record_sum}# Whether $1 is this account's record of the version that was installed, or of the new one.
-is_record() { [ "$(record_sum "$1")" = {record} ]; }
-is_new_record() { [ "$(record_sum "$1")" = {new_record_sum} ]; }
+{record_sum}# The same, if it is named $2.
+named_sum() { grep -qxF "  \"install_id\": \"$2\"," "$1" 2>/dev/null && record_sum "$1"; }
+# Whether $1 is this account's record of the very installation you read about, or of the new one that
+# this change makes.
+is_record() { [ "$(named_sum "$1" "$installed")" = {record} ]; }
+is_new_record() { [ "$(named_sum "$1" "$install_id")" = {new_record_sum} ]; }
 # Whether $1 is a plain file of this account with the contents that the file $2 was installed with,
 # or that it has in the new version.
 is_old() { sum=$(sum_of "$1") && old_files | grep -qxF "$sum  $2"; }
@@ -562,7 +582,7 @@ locked=yes
 # before the change.
 check() {
     check_folders
-    is_record "$record" || fail "$record is not the record of {from}"
+    is_record "$record" || fail "$record is not the record of {from} that you read about. Choose Look again in Arcnix"
     for name in $old; do
         is_old "$app/$name" "$name" || fail "$app/$name is not the file that Arcnix installed. It is unchanged"
     done
@@ -654,7 +674,7 @@ settle "$record"
 
 /// The rest of the recovery: it goes by the journal alone, and [`COMMON`] does the work.
 const RECOVERY: &str = r#"
-[ "$(record_sum "$journal")" = {journal} ] || fail "$journal is not what you read about. Choose Look again in Arcnix"
+[ "$(named_sum "$journal" "$install_id")" = {journal} ] || fail "$journal is not what you read about. Choose Look again in Arcnix"
 step=$(sed -n 's/^  "step": "\([a-z-]*\)"$/\1/p' "$journal")
 case $step in
     prepared | committed) ;;
@@ -663,7 +683,7 @@ case $step in
 esac
 trap '' HUP INT PIPE TERM
 # The journal's first text, if it was cut off right there.
-draft="$store/.transaction.$(sed -n 's/^  "install_id": "\([A-Za-z0-9]*\)",$/\1/p' "$journal")"
+draft="$store/.transaction.$install_id"
 at=$step
 # This knows less than the change itself did: anything that differs stops it.
 careful=yes
@@ -703,16 +723,24 @@ impl Plan {
     pub fn settled(&self, found: &Found) -> bool {
         match self {
             Self::Install(_) => found.octoscode.is_some() && found.octos.is_some(),
-            // Another copy may come first now. What was Arcnix's is gone with its record.
-            Self::Change(Change::Removal(_)) => {
-                found.leftover.is_none() && !found.recorded && !found.blocked
+            // Another copy may come first now. What was Arcnix's is gone with its record, or that
+            // is of another installation.
+            Self::Change(Change::Removal(removed)) => {
+                let program = found.octoscode.as_ref();
+                let installed = program.and_then(|program| program.owner.installed());
+                let gone = !found.recorded || installed.is_some_and(|now| now != *removed);
+                found.leftover.is_none() && gone && !found.blocked
             }
             Self::Change(Change::Update(update)) => {
-                let program = found.program(update.from.component);
-                let release = program.and_then(|program| program.owner.release());
-                found.leftover.is_none() && release != Some(update.from)
+                let program = found.program(update.from.release.component);
+                let installed = program.and_then(|program| program.owner.installed());
+                found.leftover.is_none() && installed != Some(update.from)
             }
-            Self::Recover(_) => found.leftover.is_none(),
+            Self::Recover(interrupted) => match found.leftover {
+                None => true,
+                Some(Leftover::Known(now)) => now.id != interrupted.id,
+                Some(Leftover::Unknown) => false,
+            },
         }
     }
 }
@@ -727,8 +755,8 @@ impl Found {
                 Some(Plan::Change(Change::Update(update)))
             }
             Task::Remove => {
-                let release = self.removal().ok()?;
-                Some(Plan::Change(Change::Removal(release)))
+                let installed = self.removal().ok()?;
+                Some(Plan::Change(Change::Removal(installed)))
             }
             Task::Recover => match self.leftover {
                 Some(Leftover::Known(interrupted)) => Some(Plan::Recover(interrupted)),
@@ -738,14 +766,15 @@ impl Found {
     }
 
     /// This search with what an earlier check showed, if it was about the same programs, and those
-    /// have the same records still. The files may have changed since: a script compares them again.
+    /// are the same installations still. The files may have changed since: a script compares them
+    /// again.
     pub fn confirming(&self, check: &Self) -> Option<Self> {
-        let release = |found: &Self, component| found.program(component)?.owner.release();
+        let installed = |found: &Self, component| found.program(component)?.owner.installed();
         Component::ALL
             .into_iter()
             .all(
                 |component| match check.program(component).map(|p| p.owner) {
-                    Some(Owner::Managed(known)) => release(self, component) == Some(known),
+                    Some(Owner::Managed(known)) => installed(self, component) == Some(known),
                     _ => true,
                 },
             )
@@ -761,12 +790,17 @@ impl Release {
 }
 
 impl Change {
-    /// The version that is there before it.
-    pub fn before(&self) -> &'static Release {
+    /// The installation that is there before it.
+    fn installed(&self) -> Installed {
         match self {
             Self::Update(update) => update.from,
-            Self::Removal(release) => release,
+            Self::Removal(installed) => *installed,
         }
+    }
+
+    /// The version that is there before it.
+    pub fn before(&self) -> &'static Release {
+        self.installed().release
     }
 
     /// The version that is there after it.
@@ -785,10 +819,11 @@ impl Change {
             None => ("remove", "null".into()),
         };
         format!(
-            "{{\n  \"schema\": {SCHEMA},\n  \"operation\": \"{operation}\",\n  \"component\": \"{}\",\n  \"from\": \"{}\",\n  \"to\": {to},\n  \"target\": \"{}\",\n  \"install_id\": \"$install_id\",\n  \"uid\": $(id -u),\n  \"step\": \"$1\"\n}}\n",
+            "{{\n  \"schema\": {SCHEMA},\n  \"operation\": \"{operation}\",\n  \"component\": \"{}\",\n  \"from\": \"{}\",\n  \"to\": {to},\n  \"target\": \"{}\",\n  \"installed\": \"{}\",\n  \"install_id\": \"$install_id\",\n  \"uid\": $(id -u),\n  \"step\": \"$1\"\n}}\n",
             from.component.name(),
             from.version,
             records::target(from.machine),
+            self.installed().id.as_str(),
         )
     }
 
@@ -829,6 +864,7 @@ impl Change {
             ("{name}", from.component.name()),
             ("{old_files}", &from.digests()),
             ("{new_files}", &to.map(Release::digests).unwrap_or_default()),
+            ("{installed}", self.installed().id.as_str()),
             ("{record}", &from.record_digest()),
             (
                 "{new_record_sum}",
@@ -867,6 +903,8 @@ impl Change {
         };
         let common = COMMON
             .replace("{failed}", failed)
+            // Made up when it runs.
+            .replace("{id}", "")
             .replace("{undone}", "{from} is there as before.")
             .replace("{untouched}", "")
             .replace("{finished}", finished);
@@ -888,6 +926,7 @@ impl Interrupted {
         let again = "Go back to Arcnix and choose Look again.";
         let common = COMMON
             .replace("{failed}", "Nothing was changed")
+            .replace("{id}", self.id.as_str())
             .replace(
                 "{undone}",
                 &format!("{{from}} is there as before the {noun}. {again}"),
@@ -918,6 +957,18 @@ pub(super) mod tests {
             archive: known.archive,
             files: known.files,
         }))
+    }
+
+    pub fn id(name: &str) -> Id {
+        Id::new(name).unwrap()
+    }
+
+    /// Installed by Arcnix, as in the benches.
+    pub fn ours(release: &'static Release) -> Installed {
+        Installed {
+            release,
+            id: id("aB3xyz"),
+        }
     }
 
     pub fn found(octoscode: Owner, octos: Owner) -> Found {
@@ -951,6 +1002,7 @@ pub(super) mod tests {
     fn each_program_is_updated_by_its_own_record_only() {
         use Component::{Octos, Octoscode};
         let (old, server) = (release(Octoscode, "0.3.0"), release(Octos, "2.0.2"));
+        let (old, server) = (ours(old), ours(server));
         let ours = Owner::Managed(old);
         let ours_too = Owner::Managed(server);
         let to = |component| package(component, "x86_64").unwrap();
@@ -981,7 +1033,12 @@ pub(super) mod tests {
     #[test]
     fn a_version_is_never_replaced_with_the_same_or_an_older_one() {
         let component = Component::Octoscode;
-        let with = |version| found(Owner::Managed(release(component, version)), Owner::External);
+        let with = |version| {
+            found(
+                Owner::Managed(ours(release(component, version))),
+                Owner::External,
+            )
+        };
         for version in ["0.3.1", "0.3.2-rc.1", "0.4.0", "0.10.0", "1.0.0"] {
             assert_eq!(with(version).update(component), Err(Hold::Current));
         }
@@ -998,8 +1055,8 @@ pub(super) mod tests {
         use Component::{Octos, Octoscode};
         let good = || {
             found(
-                Owner::Managed(release(Octoscode, "0.3.0")),
-                Owner::Managed(release(Octos, "2.0.2")),
+                Owner::Managed(ours(release(Octoscode, "0.3.0"))),
+                Owner::Managed(ours(release(Octos, "2.0.2"))),
             )
         };
         let with = |change: &dyn Fn(&mut Found)| {
@@ -1055,7 +1112,7 @@ pub(super) mod tests {
     fn a_check_counts_while_the_same_is_found() {
         use Component::{Octos, Octoscode};
         let old = release(Octoscode, "0.3.0");
-        let checked = found(Owner::Managed(old), Owner::External);
+        let checked = found(Owner::Managed(ours(old)), Owner::External);
         let searched = |owner| {
             let mut again = found(owner, Owner::External);
             again.checked = false;
@@ -1065,14 +1122,23 @@ pub(super) mod tests {
             again
         };
         let task = Task::Update(Octoscode);
-        let again = searched(Owner::Recorded(old));
+        let again = searched(Owner::Recorded(ours(old)));
         assert_eq!(again.plan(task), None, "a search shows no versions");
         let confirmed = again.confirming(&checked).unwrap();
         assert_eq!(confirmed.plan(task), checked.plan(task));
         assert!(checked.plan(task).is_some() && checked.plan(Task::Update(Octos)).is_none());
 
         let newer = package(Octoscode, "x86_64").unwrap();
-        for owner in [Owner::External, Owner::Unrecognized, Owner::Recorded(newer)] {
+        let again_installed = Installed {
+            id: id("nEw123"),
+            ..ours(old)
+        };
+        for owner in [
+            Owner::External,
+            Owner::Unrecognized,
+            Owner::Recorded(ours(newer)),
+            Owner::Recorded(again_installed),
+        ] {
             assert_eq!(searched(owner).confirming(&checked), None, "{owner:?}");
         }
         let mut moved = again.clone();
@@ -1091,13 +1157,17 @@ pub(super) mod tests {
             release(Component::Octoscode, "0.3.0"),
             package(Component::Octoscode, "x86_64").unwrap(),
         );
-        let update = Update { from, to };
+        let update = Update {
+            from: ours(from),
+            to,
+        };
         let interrupted = Interrupted {
             change: Change::Update(update),
             step: Step::BackedUp,
+            id: id("tRans1"),
         };
-        let before = found(Owner::Recorded(from), Owner::External);
-        let after = found(Owner::Recorded(to), Owner::External);
+        let before = found(Owner::Recorded(ours(from)), Owner::External);
+        let after = found(Owner::Recorded(ours(to)), Owner::External);
         let mut half = after.clone();
         half.leftover = Some(Leftover::Known(interrupted));
         let plan = Plan::Change(Change::Update(update));
@@ -1108,8 +1178,30 @@ pub(super) mod tests {
         half.leftover = Some(Leftover::Unknown);
         assert_eq!(half.plan(Task::Recover), None);
 
+        // The same version installed again, and the same change begun again, are others.
+        let next = |release| {
+            Owner::Recorded(Installed {
+                id: id("nEw123"),
+                ..ours(release)
+            })
+        };
+        assert!(plan.settled(&found(next(from), Owner::External)));
+        let removal = Plan::Change(Change::Removal(ours(from)));
+        assert!(removal.settled(&found(next(from), Owner::External)));
+        for step in [Step::Prepared, Step::Committed] {
+            half.leftover = Some(Leftover::Known(Interrupted {
+                step,
+                ..interrupted
+            }));
+            assert!(!recovery.settled(&half), "the same one, further on");
+        }
+        half.leftover = Some(Leftover::Known(Interrupted {
+            id: id("oTher1"),
+            ..interrupted
+        }));
+        assert!(recovery.settled(&half));
+
         // A copy that comes first in the `PATH` does not say that Arcnix's is gone.
-        let removal = Plan::Change(Change::Removal(from));
         let mut other = found(Owner::External, Owner::External);
         assert!(removal.settled(&other) && !removal.settled(&before));
         other.recorded = true;
@@ -1123,8 +1215,12 @@ pub(super) mod tests {
     /// no version: one that does not start can be removed.
     #[test]
     fn only_arcnixs_own_octoscode_can_be_removed() {
-        let ours = package(Component::Octoscode, "x86_64").unwrap();
+        let ours = ours(package(Component::Octoscode, "x86_64").unwrap());
         let server = package(Component::Octos, "x86_64").unwrap();
+        let server = Installed {
+            release: server,
+            ..ours
+        };
         for octos in [Owner::Managed(server), Owner::External, Owner::Mismatch] {
             let mut found = found(Owner::Managed(ours), octos);
             assert_eq!(found.removal(), Ok(ours));
@@ -1278,7 +1374,10 @@ pub(super) mod tests {
             };
             let (old, new) = (files("9.0.0"), files("9.1.0"));
             let from = release("9.0.0", String::new(), &old);
-            let mut bench = bench(Update { from, to: from });
+            let mut bench = bench(Update {
+                from: ours(from),
+                to: from,
+            });
             let archive = bench.pack(component, &new);
             bench.update.to = release("9.1.0", archive, &new);
             for (name, text) in &old {
@@ -1407,17 +1506,32 @@ pub(super) mod tests {
             self.run(&self.removal().script())
         }
         fn recover(&self, change: Change) -> (Option<i32>, String) {
-            self.run(&recovery(change))
+            self.run(&self.recovery(change))
         }
 
         fn record(&self) -> String {
-            self.store(&format!("{}.json", self.update.from.component.name()))
+            self.store(&format!(
+                "{}.json",
+                self.update.from.release.component.name()
+            ))
+        }
+        /// The recovery of the change that is there now, as a review of it shows it.
+        fn recovery(&self, change: Change) -> String {
+            if !self.there(&self.store("transaction.json")) {
+                return recovery(change);
+            }
+            // Its made-up versions are none that a search knows.
+            let journal = self.read(&self.store("transaction.json"));
+            let journal: Journal = serde_json::from_str(&journal).unwrap();
+            assert_eq!(id(&journal.installed), change.installed().id);
+            let (step, id) = (journal.step, id(&journal.install_id));
+            Interrupted { change, step, id }.script()
         }
         fn store(&self, name: &str) -> String {
             format!("{}/{name}", records::FOLDER)
         }
         fn program(&self, name: &str) -> String {
-            format!("{}/{name}", self.update.from.component.folder())
+            format!("{}/{name}", self.update.from.release.component.folder())
         }
         fn there(&self, path: &str) -> bool {
             self.home.join(path).symlink_metadata().is_ok()
@@ -1442,8 +1556,8 @@ pub(super) mod tests {
         /// The account after the update, going by `before`.
         fn updated(&self, before: &Tree) -> Tree {
             let mut tree = before.clone();
-            let folder = self.update.from.component.folder();
-            for (name, _) in self.update.from.files {
+            let folder = self.update.from.release.component.folder();
+            for (name, _) in self.update.from.release.files {
                 tree.remove(&format!("./{folder}/{name}"));
             }
             for (name, _) in self.update.to.files {
@@ -1466,7 +1580,7 @@ pub(super) mod tests {
         /// The account without the program and its record.
         fn removed(&self, before: &Tree) -> Tree {
             let mut tree = before.clone();
-            for (name, _) in self.update.from.files {
+            for (name, _) in self.update.from.release.files {
                 assert!(tree.remove(&format!("./{}", self.program(name))).is_some());
             }
             assert!(tree.remove(&format!("./{}", self.record())).is_some());
@@ -1501,15 +1615,19 @@ fi"#,
 
     fn recovery(change: Change) -> String {
         let step = Step::Prepared;
-        Interrupted { change, step }.script()
+        let id = id("tRans1");
+        Interrupted { change, step, id }.script()
     }
 
     #[test]
     fn the_scripts_are_whole_and_modest() {
         for from in &super::super::octoscode_earlier::RELEASES {
             let to = package(from.component, from.machine).unwrap();
-            let update = Change::Update(Update { from, to });
-            let removal = Change::Removal(from);
+            let update = Change::Update(Update {
+                from: ours(from),
+                to,
+            });
+            let removal = Change::Removal(ours(from));
             for script in [
                 update.script(),
                 recovery(update),
@@ -1563,9 +1681,12 @@ fi"#,
     fn only_a_journal_of_arcnixs_own_is_known() {
         let from = &super::super::octoscode_earlier::RELEASES[1];
         let to = package(from.component, from.machine).unwrap();
-        let update = Change::Update(Update { from, to });
+        let update = Change::Update(Update {
+            from: ours(from),
+            to,
+        });
         let journal = |change: Change, step: &str| {
-            let text = change.entry().replace("$install_id", "aB3xyz");
+            let text = change.entry().replace("$install_id", "tRans1");
             text.replace("$(id -u)", "1000").replace("$1", step)
         };
         for (text, step) in [
@@ -1574,14 +1695,15 @@ fi"#,
             ("in-place", Step::InPlace),
             ("committed", Step::Committed),
         ] {
-            for change in [update, Change::Removal(from)] {
+            for change in [update, Change::Removal(ours(from))] {
                 let journal = journal(change, text).replace('\n', "");
                 let read = Leftover::read(&journal, Some(1000));
-                assert_eq!(read, Leftover::Known(Interrupted { change, step }));
+                let id = id("tRans1");
+                assert_eq!(read, Leftover::Known(Interrupted { change, step, id }));
             }
         }
         let good = journal(update, "in-place");
-        let removal = journal(Change::Removal(from), "in-place");
+        let removal = journal(Change::Removal(ours(from)), "in-place");
         let server = &super::super::octoscode_earlier::RELEASES[3];
         assert_eq!(server.component, Component::Octos);
         for (uid, text) in [
@@ -1595,10 +1717,16 @@ fi"#,
             (Some(1000), good.replace("\"update\"", "\"remove\"")),
             (Some(1000), removal.replace("\"remove\"", "\"update\"")),
             (Some(1000), removal.replace(from.version, "0.9.9")),
-            (Some(1000), journal(Change::Removal(server), "in-place")),
+            (
+                Some(1000),
+                journal(Change::Removal(ours(server)), "in-place"),
+            ),
             (Some(1000), good.replace(to.version, "0.9.9")),
             (Some(1000), good.replace("aarch64", "riscv64")),
             (Some(1000), good.replace("aB3xyz", "")),
+            (Some(1000), good.replace("aB3xyz", "$(id)")),
+            (Some(1000), good.replace("tRans1", "")),
+            (Some(1000), good.replace("tRans1", "a b")),
             (
                 Some(1000),
                 good.replace("\"schema\"", "\"run\": \"x\", \"schema\""),
@@ -2121,7 +2249,7 @@ fi"#,
                     assert_eq!(code, Some(1), "{when} {path}: {said}");
                     assert!(edits(&bench) > 0, "{when} {path}: {said}");
                     // Nor is the version that was there: its copies are not the same files.
-                    for (name, sha256) in bench.update.from.files {
+                    for (name, sha256) in bench.update.from.release.files {
                         let copy = bench.home.join(bench.store(&format!("change/old/{name}")));
                         assert_eq!(hash(&std::fs::read(copy).unwrap()), *sha256, "{name}");
                     }
@@ -2294,6 +2422,141 @@ fi"#,
         });
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn m3_review_stale_removal_does_not_remove_a_reinstallation() {
+        let b = Bench::new(Component::Octoscode);
+        let stale = b.removal().script();
+        let record = b.read(&b.record());
+        let program = b.program("octoscode");
+        let original = b.read(&program);
+        assert_eq!(b.remove().0, Some(0));
+        // Same release, new installation with its own valid installation ID.
+        let next = record.replace("aB3xyz", "nEw123");
+        assert_ne!(next, record);
+        b.put(&program, &original);
+        b.put(&b.record(), &next);
+        b.shell("chmod 700 \"$HOME/.local/bin/octoscode\"; chmod 600 \"$HOME/.arcnix/user-apps/octoscode/octoscode.json\"");
+        let before = b.tree();
+        let (code, said) = b.run(&stale);
+        assert_ne!(
+            code,
+            Some(0),
+            "a different installation was removed: {said}"
+        );
+        assert_eq!(before, b.tree());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn m3_review_an_old_recovery_does_not_undo_another_transaction() {
+        let b = Bench::new(Component::Octoscode);
+        let change = b.removal();
+        review_pause(&b, change, "in-place");
+        let journal = b.store("transaction.json");
+        let first = b.read(&journal);
+        // As it was reviewed, with the name of the transaction.
+        let stale = b.recovery(change);
+        assert_eq!(b.recover(change).0, Some(0));
+        review_pause(&b, change, "in-place");
+        assert_ne!(first, b.read(&journal), "different transaction IDs");
+        let before = b.tree();
+        let (code, said) = b.run(&stale);
+        assert_ne!(
+            code,
+            Some(0),
+            "old review applied to a different transaction: {said}"
+        );
+        assert_eq!(before, b.tree());
+    }
+
+    /// So with an update, of either program: a script that was read in one tab does nothing once
+    /// another tab installed, updated or removed something, however alike it looks.
+    #[cfg(unix)]
+    #[test]
+    fn a_script_is_for_one_installation() {
+        for component in Component::ALL {
+            let bench = Bench::new(component);
+            let update = Change::Update(bench.update).script();
+            let original = bench.tree();
+            let record = bench.read(&bench.record());
+            let mut stale = vec![update.clone()];
+            if component == Component::Octoscode {
+                stale.push(bench.removal().script());
+            }
+            let refused = |why: &str| {
+                let before = bench.tree();
+                for script in &stale {
+                    let (code, said) = bench.run(script);
+                    assert_eq!(code, Some(1), "{why}: {said}");
+                    assert!(said.contains("is not the record of"), "{why}: {said}");
+                    assert!(!said.contains("Downloading"), "{why}: {said}");
+                    assert_eq!(bench.tree(), before, "{why}");
+                }
+            };
+            // The same files, and the record of another installation, or one that names none.
+            for id in ["nEw123", "aB3xyz1", "aB3xy", "ab3xyz", ""] {
+                bench.put(&bench.record(), &record.replace("aB3xyz", id));
+                refused(id);
+            }
+            bench.put(&bench.record(), &format!("{record}\n"));
+            refused("a line more");
+            bench.put(&bench.record(), &record);
+            assert_eq!(bench.tree(), original);
+            // Another tab ran it.
+            let (code, said) = bench.run(&update);
+            assert_eq!(code, Some(0), "{said}");
+            let now = bench.read(&bench.record());
+            assert!(!now.contains("aB3xyz"), "the update is an installation too");
+            refused("updated");
+        }
+    }
+
+    /// A recovery that was read before another change began leaves that alone at each step of it,
+    /// and what was read at one step of a change still finishes it at a later one.
+    #[cfg(unix)]
+    #[test]
+    fn a_recovery_is_for_one_change() {
+        let steps = ["prepared", "backed-up", "in-place", "committed"];
+        std::thread::scope(|scope| {
+            for component in Component::ALL {
+                for step in steps {
+                    scope.spawn(move || {
+                        let bench = Bench::new(component);
+                        let before = bench.tree();
+                        let change = Change::Update(bench.update);
+                        review_pause(&bench, change, "in-place");
+                        let stale = bench.recovery(change);
+                        assert_eq!(bench.run(&stale).0, Some(0));
+                        assert_eq!(bench.tree(), before);
+
+                        review_pause(&bench, change, step);
+                        let paused = bench.tree();
+                        let (code, said) = bench.run(&stale);
+                        assert_eq!(code, Some(1), "{step}: {said}");
+                        assert!(said.contains("is not what you read about"), "{said}");
+                        assert_eq!(bench.tree(), paused, "{step}");
+
+                        // The step is not part of what it is for.
+                        let journal = bench.store("transaction.json");
+                        let text = bench.read(&journal);
+                        let at = |step: &str| format!("\"step\": \"{step}\"");
+                        bench.put(&journal, &text.replace(&at(step), &at("prepared")));
+                        let earlier = bench.recovery(change);
+                        bench.put(&journal, &text);
+                        let (code, said) = bench.run(&earlier);
+                        assert_eq!(code, Some(0), "{step}: {said}");
+                        if step == "committed" {
+                            assert!(bench.is_updated(&before));
+                        } else {
+                            assert_eq!(bench.tree(), before, "{step}");
+                        }
+                    });
+                }
+            }
+        });
+    }
+
     /// So whichever folder on the way is a link, whichever change it is and whenever that comes up:
     /// first of all, right before the change, or before a recovery.
     #[cfg(unix)]
@@ -2347,7 +2610,7 @@ fi"#,
                         let (code, said) = bench.run(&change(&bench).script());
                         assert!(code == Some(1) && said.contains(" is a link"), "{said}");
                         let both = shared(&bench);
-                        for (name, _) in bench.update.from.files {
+                        for (name, _) in bench.update.from.release.files {
                             let kept = both.keys().filter(|path| {
                                 path.ends_with(&format!("/{name}")) && !path.contains("/change/")
                             });
@@ -2435,7 +2698,7 @@ fi"#,
 
         let (_, uid) = bench.shell("id -u");
         let change = Change::Update(bench.update);
-        let good = change.entry().replace("$install_id", "aB3xyz");
+        let good = change.entry().replace("$install_id", "tRans1");
         let good = good
             .replace("$(id -u)", uid.trim())
             .replace("$1", "in-place");
@@ -2446,11 +2709,13 @@ fi"#,
             good.replace("in-place", "no-step"),
             good.replace("in-place", ""),
             good.replace(uid.trim(), "4294967"),
+            good.replace("tRans1", "oTher1"),
+            good.replace("aB3xyz", "oTher1"),
             good.replace("{\n  \"s", "{\n  \"x\": 1,\n  \"s"),
         ] {
             bench.put(&bench.store("transaction.json"), &journal);
             let before = bench.tree();
-            let (code, said) = bench.recover(change);
+            let (code, said) = bench.run(&recovery(change));
             assert_eq!(code, Some(1), "{said}");
             assert!(said.contains("is not what you read about"), "{said}");
             assert_eq!(bench.tree(), before);
@@ -2462,7 +2727,7 @@ fi"#,
         let program = bench.home.join(bench.program("octoscode"));
         std::os::unix::fs::symlink(program, proc.join("exe")).unwrap();
         let before = bench.tree();
-        let (code, said) = bench.recover(change);
+        let (code, said) = bench.run(&recovery(change));
         assert!(
             code == Some(1) && said.contains("is running (process 77)"),
             "{said}"

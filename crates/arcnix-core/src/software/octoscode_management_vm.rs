@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use super::octoscode::{self, Found};
 use super::octoscode_install::{package, script, stage};
-use super::octoscode_management::{Change, Hold, Interrupted, Leftover, Step, Update};
+use super::octoscode_management::{Change, Hold, Interrupted, Leftover, Step};
 use super::octoscode_records::{self as records, Component, Owner, Release};
 use crate::automation::remote_tasks::quote;
 use crate::config::model::{AuthMethod, ServerProfile};
@@ -123,7 +123,6 @@ fn update(component: Component, account: &str, server: &Server) -> Result<()> {
         .last()
         .context("no earlier package")?;
     let to = package(component, MACHINE).context("no package")?;
-    let wanted = Update { from, to };
     ensure!(from.version != to.version);
     // The other one is somebody else's. This Octos never answers, so Octoscode waits for it.
     let program = component.program();
@@ -155,7 +154,7 @@ fn update(component: Component, account: &str, server: &Server) -> Result<()> {
     let whole = |server: &Server, release: &'static Release| -> Result<Found> {
         let found = server.check()?;
         let program = found.program(component).context("not found")?;
-        assert_eq!(program.owner, Owner::Managed(release));
+        assert!(matches!(program.owner, Owner::Managed(ours) if ours.release == release));
         assert_eq!(
             program.version.as_ref().map(ToString::to_string).as_deref(),
             Some(release.version)
@@ -169,7 +168,8 @@ fn update(component: Component, account: &str, server: &Server) -> Result<()> {
     let recorded = server.find()?;
     assert_eq!(recorded.update(component), Err(Hold::Unverified));
     let found = whole(server, from)?;
-    assert_eq!(found.update(component), Ok(wanted));
+    let wanted = found.update(component).ok().context("no update")?;
+    assert_eq!((wanted.from.release, wanted.to), (from, to));
     let theirs = match component {
         Component::Octoscode => Component::Octos,
         Component::Octos => Component::Octoscode,
@@ -224,7 +224,8 @@ fn update(component: Component, account: &str, server: &Server) -> Result<()> {
     let checked = octoscode::check(&server.0, &found)?;
     assert_eq!(checked.update(component), Err(Hold::Unfinished));
     server.exec("pkill -9 -u \"$(id -u)\" -x 'curl|wget' ; sleep 0.5")?;
-    let said = server.run(&interrupted.script())?;
+    let first = interrupted.script();
+    let said = server.run(&first)?;
     assert!(
         said.contains("had changed nothing") && said.contains("status 0\n"),
         "{said}"
@@ -245,7 +246,30 @@ fn update(component: Component, account: &str, server: &Server) -> Result<()> {
         said.contains("an earlier change was not finished"),
         "{said}"
     );
+    // Nor the recovery of the change before, which was the same one.
+    let kept = |server: &Server| -> Result<()> {
+        assert_eq!(server.find()?.leftover, found.leftover);
+        Ok(())
+    };
+    let said = server.run(&first)?;
+    assert!(
+        said.contains("is not what you read about") && said.contains("status 1\n"),
+        "{said}"
+    );
+    kept(server)?;
+    // Nor its own, while its copy is not what was there.
+    let copy = format!("$HOME/{}/change/old/{}", records::FOLDER, component.name());
+    server.exec(&format!(
+        "cp -p \"{copy}\" \"$HOME/stub/copy\" && echo changed >> \"{copy}\""
+    ))?;
     let recovery = interrupted.script();
+    let said = server.run(&recovery)?;
+    assert!(
+        said.contains("/change/old/") && said.contains("status 1\n"),
+        "{said}"
+    );
+    kept(server)?;
+    server.exec(&format!("cp -p \"$HOME/stub/copy\" \"{copy}\""))?;
     let said = server.run(&recovery)?;
     assert!(
         said.contains("is there as before") && said.contains("status 0\n"),
@@ -299,12 +323,23 @@ fn octos_is_updated_and_recovered() -> Result<()> {
 fn remove(server: &Server) -> Result<()> {
     let release = package(Component::Octoscode, MACHINE).context("no package")?;
     let octos = package(Component::Octos, MACHINE).context("no package")?;
-    let change = Change::Removal(release);
     let both = script(Some(release), Some(octos));
     let said = server.run(&both)?;
     ensure!(said.contains("status 0\n"), "{said}");
     server.exec("cd \"$HOME\" && umask 077 && mkdir -p .octos/profiles project && echo key > .octos/profiles/mine.json && echo mine > .octos/bin/mine && echo code > project/main.rs && echo mine > .local/bin/mine")?;
+    let change = Change::Removal(server.check()?.removal().ok().context("not offered")?);
     let script = change.script();
+
+    // Through a link, the same path is another copy.
+    server.exec("cd \"$HOME\" && mv .local/bin stub && ln -s ../stub .local/bin")?;
+    let said = server.run(&script)?;
+    assert!(
+        said.contains(".local/bin is a link") && said.contains("status 1\n"),
+        "{said}"
+    );
+    let found = server.check()?;
+    assert_eq!(found.removal(), Err(Hold::Elsewhere));
+    server.exec("cd \"$HOME\" && test -x stub/octoscode && rm .local/bin && mv stub .local/bin")?;
 
     // While it is open in a terminal, with the Octos it started. What that writes is kept too.
     server.exec("nohup sh -c 'OCTOSCODE_NO_AUTO_INSTALL=1 script -qfc \"$HOME/.local/bin/octoscode\" /dev/null' > /dev/null 2>&1 < /dev/null & sleep 3")?;
@@ -324,7 +359,8 @@ fn remove(server: &Server) -> Result<()> {
     );
     let whole = || -> Result<()> {
         let found = server.check()?;
-        assert_eq!(found.removal(), Ok(release));
+        let ours = found.removal().ok().context("not Arcnix's")?;
+        assert_eq!(ours.release, release);
         assert_eq!(server.exec(rest)?, kept);
         Ok(())
     };
@@ -393,6 +429,13 @@ fn remove(server: &Server) -> Result<()> {
     let again = again.ok().context("not offered")?;
     let said = server.run(&again.script)?;
     ensure!(said.contains("status 0\n"), "{said}");
+    whole()?;
+    // The same version, and not the installation that the script was reviewed for.
+    let said = server.run(&script)?;
+    assert!(
+        said.contains("is not the record of") && said.contains("status 1\n"),
+        "{said}"
+    );
     whole()
 }
 

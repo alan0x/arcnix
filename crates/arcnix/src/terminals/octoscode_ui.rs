@@ -357,8 +357,11 @@ fn change_lines(s: &State) -> Vec<String> {
     let found = s.octoscode_discovery.found.as_ref();
     match &s.octoscode.plan {
         Some(Plan::Change(Change::Update(update))) => {
-            let mut lines = vec![update_line(update.from, update.to), UPDATE_KEEPS.into()];
-            match update.from.component {
+            let mut lines = vec![
+                update_line(update.from.release, update.to),
+                UPDATE_KEEPS.into(),
+            ];
+            match update.from.release.component {
                 Component::Octoscode => lines.push(CLOSE_OCTOSCODE.into()),
                 Component::Octos => {
                     lines.push(UPDATE_OCTOS.into());
@@ -383,12 +386,12 @@ fn change_lines(s: &State) -> Vec<String> {
             }
             .into(),
         ],
-        Some(Plan::Change(Change::Removal(release))) => {
+        Some(Plan::Change(Change::Removal(removed))) => {
             let path = found.and_then(|found| Some(&*found.octoscode.as_ref()?.path));
             let mut lines = vec![
                 format!(
                     "This removes Octoscode {}, which Arcnix installed: the program {} and Arcnix's record of it.",
-                    release.version,
+                    removed.release.version,
                     path.unwrap_or_default()
                 ),
                 REMOVAL_KEEPS.into(),
@@ -1440,6 +1443,8 @@ mod tests {
     /// Octoscode and Octos of an earlier version, both installed by Arcnix and checked.
     fn earlier() -> Found {
         use arcnix_core::software::octoscode_records::Owner;
+
+        use crate::software::user_apps_ui::tests::by_arcnix;
         let mut found = installed();
         for (component, version, program) in [
             (Component::Octoscode, "0.3.0", &mut found.octoscode),
@@ -1449,7 +1454,7 @@ mod tests {
             *program = Some(Program {
                 path: format!("/home/arcnix/{}", component.program()),
                 version: version.parse().ok(),
-                owner: Owner::Managed(release),
+                owner: Owner::Managed(by_arcnix(release)),
             });
         }
         found
@@ -1463,11 +1468,21 @@ mod tests {
         for program in [&mut found.octoscode, &mut found.octos] {
             let program = program.as_mut().unwrap();
             program.version = None;
-            if let Some(release) = program.owner.release() {
-                program.owner = Owner::Recorded(release);
+            if let Some(installed) = program.owner.installed() {
+                program.owner = Owner::Recorded(installed);
             }
         }
         found
+    }
+
+    /// The Octoscode of `found`, as after it was removed and installed again elsewhere.
+    fn again(found: &Found) -> arcnix_core::software::octoscode_records::Owner {
+        use arcnix_core::software::octoscode_records::{Id, Installed, Owner};
+        let installed = found.octoscode.as_ref().unwrap().owner.installed();
+        Owner::Recorded(Installed {
+            id: Id::new("nEw123").unwrap(),
+            ..installed.unwrap()
+        })
     }
 
     /// The dialog for a task, after the search it starts with.
@@ -1658,12 +1673,14 @@ mod tests {
         assert!(!agreed(&bench));
         switch_back(&bench);
 
-        let bench = ticked();
-        let mut now = searched(&before);
-        now.octoscode.as_mut().unwrap().owner = Default::default();
-        answer(&bench, Ok(now));
-        assert!(!agreed(&bench) && has(&bench, CHANGE_CHANGED));
-        assert!(!bench.offers("Put in terminal"));
+        for owner in [Default::default(), again(&before)] {
+            let bench = ticked();
+            let mut now = searched(&before);
+            now.octoscode.as_mut().unwrap().owner = owner;
+            answer(&bench, Ok(now));
+            assert!(!agreed(&bench) && has(&bench, CHANGE_CHANGED));
+            assert!(!bench.offers("Put in terminal"));
+        }
     }
 
     /// Whatever the search finds different from the check ends the review before anything is
@@ -1681,6 +1698,8 @@ mod tests {
             change(&|found| found.octoscode = None),
             change(&|found| found.octoscode.as_mut().unwrap().owner = Default::default()),
             change(&|found| found.octoscode.as_mut().unwrap().path = "/usr/bin/octoscode".into()),
+            // The same version at the same place, installed another time meanwhile.
+            change(&|found| found.octoscode.as_mut().unwrap().owner = again(&before)),
             change(&|found| found.unfinished = true),
             change(&|found| found.leftover = Some(Leftover::Unknown)),
         ] {
@@ -1706,6 +1725,7 @@ mod tests {
     #[test]
     fn a_change_that_was_cut_off_is_finished_by_review() {
         use arcnix_core::software::octoscode_management::Interrupted;
+        use arcnix_core::software::octoscode_records::Id;
         let before = earlier();
         let Some(Plan::Change(change)) = before.plan(Task::Update(Component::Octos)) else {
             panic!("no update");
@@ -1716,7 +1736,8 @@ mod tests {
             (Step::InPlace, RECOVERY_UNDO),
             (Step::Committed, RECOVERY_DONE),
         ] {
-            let interrupted = Interrupted { change, step };
+            let id = Id::new("tRans1").unwrap();
+            let interrupted = Interrupted { change, step, id };
             let found = Found {
                 leftover: Some(Leftover::Known(interrupted)),
                 unfinished: true,
@@ -1734,6 +1755,20 @@ mod tests {
             assert!(has(&bench, &state.with(|s| unfinished(s).unwrap())));
             assert!(bench.offers("Open in terminal"));
         }
+        // Another tab finished it, and began the same change again: that is not the one shown.
+        let with = |id| Found {
+            leftover: Some(Leftover::Known(Interrupted {
+                change,
+                step: Step::BackedUp,
+                id: Id::new(id).unwrap(),
+            })),
+            unfinished: true,
+            ..searched(&before)
+        };
+        let bench = reviewing(&with("tRans1"), Task::Recover, with("tRans1"));
+        assert!(bench.offers("Put in terminal"));
+        answer(&bench, Ok(with("oTher1")));
+        assert!(has(&bench, CHANGE_CHANGED) && !bench.offers("Put in terminal"));
         // It ended by itself meanwhile.
         let bench = reviewing(&before, Task::Recover, searched(&before));
         assert!(has(&bench, CHANGE_CHANGED) && !bench.offers("Put in terminal"));
@@ -2613,6 +2648,7 @@ mod tests {
             let interrupted = arcnix_core::software::octoscode_management::Interrupted {
                 change,
                 step: Step::BackedUp,
+                id: arcnix_core::software::octoscode_records::Id::new("tRans1").unwrap(),
             };
             s.octoscode_discovery.answer_for_test(Found {
                 leftover: Some(Leftover::Known(interrupted)),
@@ -2623,6 +2659,7 @@ mod tests {
             let interrupted = arcnix_core::software::octoscode_management::Interrupted {
                 change: Change::Removal(before.removal().unwrap()),
                 step: Step::BackedUp,
+                id: arcnix_core::software::octoscode_records::Id::new("tRans1").unwrap(),
             };
             s.octoscode_discovery.answer_for_test(Found {
                 leftover: Some(Leftover::Known(interrupted)),
@@ -2632,7 +2669,7 @@ mod tests {
             for line in lines {
                 let chinese = crate::i18n::translate_for(&line, Language::SimplifiedChinese);
                 assert!(chinese != line && !chinese.contains('{'), "{line}");
-                for version in [update.from.version, update.to.version] {
+                for version in [update.from.release.version, update.to.version] {
                     assert_eq!(chinese.contains(version), line.contains(version), "{line}");
                 }
             }

@@ -488,7 +488,7 @@ fn octoscode_details(ui: Ui) -> impl Widget {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use arcnix_core::software::octoscode_records::{RELEASES, Release};
+    use arcnix_core::software::octoscode_records::{Id, Installed, RELEASES, Release};
 
     use super::*;
 
@@ -529,6 +529,12 @@ pub(crate) mod tests {
             archive: known.archive,
             files: known.files,
         }))
+    }
+
+    /// One installation of it by Arcnix.
+    pub(crate) fn by_arcnix(release: &'static Release) -> Installed {
+        let id = Id::new("aB3xyz").unwrap();
+        Installed { release, id }
     }
 
     fn state(found: Found) -> State {
@@ -572,7 +578,7 @@ pub(crate) mod tests {
         assert!(requirements(&state(found(true, true))).is_empty());
 
         let mut mixed = found(true, true);
-        mixed.octoscode.as_mut().unwrap().owner = Owner::Managed(&RELEASES[0]);
+        mixed.octoscode.as_mut().unwrap().owner = Owner::Managed(by_arcnix(&RELEASES[0]));
         mixed.octos.as_mut().unwrap().owner = Owner::Mismatch;
         let s = state(mixed);
         assert_eq!(component(&s, Component::Octoscode)[1], MANAGED);
@@ -610,11 +616,11 @@ pub(crate) mod tests {
                 (None, None, Some(AVAILABLE_OUTSIDE), outside),
             ),
             (
-                Owner::Recorded(release),
+                Owner::Recorded(by_arcnix(release)),
                 (None, Some(FOR_ACCOUNT), None, "This account"),
             ),
             (
-                Owner::Managed(release),
+                Owner::Managed(by_arcnix(release)),
                 (None, Some(FOR_ACCOUNT), None, "This account"),
             ),
             (Owner::Mismatch, (None, None, Some(AVAILABLE_TO), outside)),
@@ -630,8 +636,11 @@ pub(crate) mod tests {
             assert_eq!(decision(&s, APP).action, Action::Open, "{owner:?}");
         }
         // Only a comparison says that the files match.
-        let texts = [Owner::Recorded(release), Owner::Managed(release)]
-            .map(|owner| component(&owned(owner), Component::Octoscode).remove(1));
+        let texts = [
+            Owner::Recorded(by_arcnix(release)),
+            Owner::Managed(by_arcnix(release)),
+        ]
+        .map(|owner| component(&owned(owner), Component::Octoscode).remove(1));
         assert_eq!(texts, [RECORDED, MANAGED]);
         // An external Octoscode without Octos: Arcnix would install Octos for the account.
         let s = state(found(true, false));
@@ -709,7 +718,7 @@ pub(crate) mod tests {
         };
         let available = format!("Version {OCTOSCODE_VERSION} is available from Arcnix.");
         let ours = old_release(Component::Octoscode, "0.3.0");
-        let owner = Owner::Managed(ours);
+        let owner = Owner::Managed(by_arcnix(ours));
         assert_eq!(says(owner, Some("0.3.0"), "2.0.3"), [&*available]);
         assert_eq!(
             says(owner, Some("0.3.0"), "1.0.0"),
@@ -729,7 +738,7 @@ pub(crate) mod tests {
         assert_eq!(says(Owner::External, Some("0.4.0"), "2.0.3"), [newer]);
         assert_eq!(says(owner, None, "2.0.3"), [CHECK_OCTOSCODE]);
         assert_eq!(
-            says(Owner::Recorded(ours), Some("0.3.0"), "2.0.3"),
+            says(Owner::Recorded(by_arcnix(ours)), Some("0.3.0"), "2.0.3"),
             [&*available]
         );
         assert!(says(Owner::External, None, "2.0.3").is_empty());
@@ -771,13 +780,16 @@ pub(crate) mod tests {
             ]
             .map(|label| bench.offers(label))
         };
-        let (ours, server) = (Owner::Managed(octoscode), Owner::Managed(octos));
+        let (ours, server) = (
+            Owner::Managed(by_arcnix(octoscode)),
+            Owner::Managed(by_arcnix(octos)),
+        );
         for (first, second, expected) in [
             (ours, server, [true, true, true]),
             (ours, Owner::External, [true, false, true]),
             (Owner::External, server, [false, true, false]),
             (
-                Owner::Recorded(octoscode),
+                Owner::Recorded(by_arcnix(octoscode)),
                 Owner::Mismatch,
                 [false, false, false],
             ),
@@ -800,10 +812,11 @@ pub(crate) mod tests {
 
         let interrupted = Interrupted {
             change: Change::Update(Update {
-                from: octos,
+                from: by_arcnix(octos),
                 to: &RELEASES[2],
             }),
             step: Step::InPlace,
+            id: by_arcnix(octos).id,
         };
         for (leftover, action) in [
             (Leftover::Known(interrupted), Action::ReviewRecovery),

@@ -318,11 +318,13 @@ mod tests {
     /// nothing outside it offers the application meanwhile.
     #[test]
     fn a_change_that_did_not_end_comes_first() {
+        use crate::software::octoscode_management::tests::{id, ours};
         use crate::software::octoscode_management::{Change, Interrupted, Step};
         use crate::software::octoscode_records::RELEASES;
         let known = Leftover::Known(Interrupted {
-            change: Change::Removal(&RELEASES[0]),
+            change: Change::Removal(ours(&RELEASES[0])),
             step: Step::BackedUp,
+            id: id("tRans1"),
         });
         for octoscode in [false, true] {
             for (leftover, waiting, action) in [

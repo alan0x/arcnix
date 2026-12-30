@@ -202,7 +202,7 @@ impl Found {
 
     /// This search with what a check of it found out: the versions, and whose the files are. Where
     /// the programs are, and everything else, only a search says. `None` if the check was of
-    /// programs in other places.
+    /// programs in other places, or of another installation of Arcnix's.
     pub fn with_check(&self, check: &Self) -> Option<Self> {
         let mut merged = self.clone();
         for (program, seen) in [
@@ -212,6 +212,10 @@ impl Found {
             match (program, seen) {
                 (None, None) => {}
                 (Some(program), Some(seen)) if program.path == seen.path => {
+                    let ours = (program.owner.installed(), seen.owner.installed());
+                    if matches!(ours, (Some(now), Some(then)) if now != then) {
+                        return None;
+                    }
                     program.clone_from(seen);
                 }
                 _ => return None,
@@ -389,8 +393,9 @@ fn compare(found: &mut Found, output: &str) -> Result<()> {
     let (files, unread, elsewhere) = (named("file")?, named("unread")?, named("elsewhere")?);
     for program in [&mut found.octoscode, &mut found.octos] {
         if let Some(program) = program
-            && let Some(release) = program.owner.release()
+            && let Some(installed) = program.owner.installed()
         {
+            let release = installed.release;
             let folder = release.component.folder();
             let any = |said: &std::collections::HashSet<&str>| {
                 let mut names = release.files.iter().map(|(file, _)| file);
@@ -408,7 +413,7 @@ fn compare(found: &mut Found, output: &str) -> Result<()> {
                 .iter()
                 .all(|(file, sha256)| files.contains(&*format!("{sha256} {folder}/{file}")));
             program.owner = if same {
-                Owner::Managed(release)
+                Owner::Managed(installed)
             } else {
                 Owner::Mismatch
             };
@@ -455,6 +460,11 @@ mod tests {
             version,
             owner: Owner::External,
         })
+    }
+
+    fn installed(release: &'static records::Release) -> records::Installed {
+        let id = records::Id::new("x").unwrap();
+        records::Installed { release, id }
     }
 
     #[test]
@@ -537,7 +547,10 @@ mod tests {
         let one = find(&format!(
             "octoscode-record\t{octoscode_record}\nunfinished\tyes\n"
         ));
-        assert_eq!(owners(&one), (Owner::Recorded(octoscode), Owner::External));
+        assert_eq!(
+            owners(&one),
+            (Owner::Recorded(installed(octoscode)), Owner::External)
+        );
         assert!(one.recorded && !none.recorded);
         // Another copy comes first in the `PATH`. Arcnix's is there still.
         let other =
@@ -569,22 +582,34 @@ mod tests {
         compare(&mut some, &format!("{HEADER}\n{unread}{FOOTER}\n")).unwrap();
         assert_eq!(
             owners(&some),
-            (Owner::Managed(octoscode), Owner::Recorded(octos))
+            (
+                Owner::Managed(installed(octoscode)),
+                Owner::Recorded(installed(octos))
+            )
         );
         let changed = answer.replace(octos.files[1].1, &"0".repeat(64));
         let mut other = both.clone();
         compare(&mut other, &format!("{HEADER}\n{changed}{FOOTER}\n")).unwrap();
-        assert_eq!(owners(&other), (Owner::Managed(octoscode), Owner::Mismatch));
+        assert_eq!(
+            owners(&other),
+            (Owner::Managed(installed(octoscode)), Owner::Mismatch)
+        );
         assert!(compare(&mut both, "cut off").is_err());
         assert_eq!(
             owners(&both),
-            (Owner::Recorded(octoscode), Owner::Recorded(octos)),
+            (
+                Owner::Recorded(installed(octoscode)),
+                Owner::Recorded(installed(octos))
+            ),
             "not compared"
         );
         compare(&mut both, &format!("{HEADER}\n{answer}{FOOTER}\n")).unwrap();
         assert_eq!(
             owners(&both),
-            (Owner::Managed(octoscode), Owner::Managed(octos))
+            (
+                Owner::Managed(installed(octoscode)),
+                Owner::Managed(installed(octos))
+            )
         );
     }
 
@@ -616,8 +641,8 @@ mod tests {
             })
         };
         let mut found = parse("ARCNIX_OCTOSCODE_V1\nARCNIX_OCTOSCODE_END\n").unwrap();
-        found.octoscode = owned(Owner::Recorded(octoscode));
-        found.octos = owned(Owner::Recorded(octos));
+        found.octoscode = owned(Owner::Recorded(installed(octoscode)));
+        found.octos = owned(Owner::Recorded(installed(octos)));
 
         let at = |component: Component, file: &str| format!("{}/{file}", component.folder());
         let put = |path: &str| {
@@ -678,7 +703,7 @@ mod tests {
             let said = run();
             assert!(said.contains(&format!("elsewhere\t{program}\n")), "{said}");
             assert!(said.contains(&format!("file\t{abc} {first}\n")), "{said}");
-            found.octoscode = owned(Owner::Recorded(octoscode));
+            found.octoscode = owned(Owner::Recorded(installed(octoscode)));
             compare(&mut found, &said).unwrap();
             assert_eq!(found.octoscode.as_ref().unwrap().owner, Owner::Elsewhere);
             shell(back);
@@ -690,10 +715,13 @@ mod tests {
         std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
         let said = run();
         assert!(said.contains(&format!("unread\t{program}\n")), "{said}");
-        found.octoscode = owned(Owner::Recorded(octoscode));
+        found.octoscode = owned(Owner::Recorded(installed(octoscode)));
         found.octos = None;
         compare(&mut found, &said).unwrap();
-        assert_eq!(found.octoscode.unwrap().owner, Owner::Recorded(octoscode));
+        assert_eq!(
+            found.octoscode.unwrap().owner,
+            Owner::Recorded(installed(octoscode))
+        );
     }
 
     /// A record that is in the way of an installation is known before one is offered: one of a

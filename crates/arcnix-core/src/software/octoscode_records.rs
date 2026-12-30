@@ -213,6 +213,50 @@ pub static RELEASES: [Release; 4] = [
     },
 ];
 
+/// What a script named an installation, or a change. Each run of a script makes up another one, so
+/// it tells two of the same version apart.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Id {
+    /// Filled up with zeros.
+    text: [u8; Self::MAX],
+}
+
+impl Id {
+    /// Longer than any a script makes.
+    const MAX: usize = 32;
+
+    /// `None` unless it is one a script could have made. It goes into scripts as it is.
+    pub fn new(name: &str) -> Option<Self> {
+        let fits = (1..=Self::MAX).contains(&name.len());
+        if !fits || !name.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return None;
+        }
+        let mut text = [0; Self::MAX];
+        text[..name.len()].copy_from_slice(name.as_bytes());
+        Some(Self { text })
+    }
+
+    pub fn as_str(&self) -> &str {
+        let end = self.text.iter().position(|b| *b == 0);
+        let text = &self.text[..end.unwrap_or(Self::MAX)];
+        std::str::from_utf8(text).unwrap_or_default()
+    }
+}
+
+impl std::fmt::Debug for Id {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// One installation of a package by Arcnix, as its record names it. Installed again, the same
+/// package is another one: what a person agreed to for the first does not hold for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Installed {
+    pub release: &'static Release,
+    pub id: Id,
+}
+
 /// Those, and in this crate's own tests the packages before them, to have something to update.
 pub(super) fn releases() -> impl Iterator<Item = &'static Release> {
     #[cfg(test)]
@@ -229,10 +273,10 @@ pub enum Owner {
     #[default]
     External,
     /// Arcnix's record is for this program. Whether the files are still those is not known.
-    Recorded(&'static Release),
+    Recorded(Installed),
     /// Arcnix's record is for this program, and its files matched it when they were compared. That
     /// was then: whatever changes or removes them has to compare them again itself.
-    Managed(&'static Release),
+    Managed(Installed),
     /// Arcnix's record is for this program, and its files are not the ones in it.
     Mismatch,
     /// Arcnix's record is for this program, and a folder on the way to it is a link, another
@@ -245,8 +289,13 @@ pub enum Owner {
 impl Owner {
     /// What the record says Arcnix installed there, unless the files are known to differ.
     pub fn release(self) -> Option<&'static Release> {
+        self.installed().map(|installed| installed.release)
+    }
+
+    /// And which installation of it that is.
+    pub fn installed(self) -> Option<Installed> {
         match self {
-            Self::Recorded(release) | Self::Managed(release) => Some(release),
+            Self::Recorded(installed) | Self::Managed(installed) => Some(installed),
             Self::External | Self::Mismatch | Self::Elsewhere | Self::Unrecognized => None,
         }
     }
@@ -361,20 +410,17 @@ pub(super) fn owner(
     known(component, uid, record).map_or(Owner::Unrecognized, Owner::Recorded)
 }
 
-/// The package a record is about, if Arcnix wrote it for this account and knows the package.
-pub(super) fn known(
-    component: Component,
-    uid: Option<u32>,
-    record: &str,
-) -> Option<&'static Release> {
-    serde_json::from_str::<Record>(record)
-        .ok()
-        .filter(|record| {
-            record.schema == SCHEMA && Some(record.uid) == uid && !record.install_id.is_empty()
-        })
-        .and_then(|record| {
-            releases().find(|release| release.component == component && release.matches(&record))
-        })
+/// The installation a record is about, if Arcnix wrote it for this account and knows the package.
+pub(super) fn known(component: Component, uid: Option<u32>, record: &str) -> Option<Installed> {
+    let record: Record = serde_json::from_str(record).ok()?;
+    if record.schema != SCHEMA || Some(record.uid) != uid {
+        return None;
+    }
+    Some(Installed {
+        id: Id::new(&record.install_id)?,
+        release: releases()
+            .find(|release| release.component == component && release.matches(&record))?,
+    })
 }
 
 #[cfg(test)]
@@ -417,7 +463,24 @@ mod tests {
         let of = |path: &str, uid, record: Option<&str>| {
             owner(Component::Octoscode, path, Some("/home/a"), uid, record)
         };
-        assert_eq!(of(path, Some(1000), Some(&good)), Owner::Recorded(release));
+        let id = |name| Id::new(name).unwrap();
+        let installed = |name| {
+            Owner::Recorded(Installed {
+                release,
+                id: id(name),
+            })
+        };
+        assert_eq!(of(path, Some(1000), Some(&good)), installed("x1"));
+        // The same package, installed another time.
+        let again = good.replace("\"x1\"", "\"nEw123\"");
+        assert_eq!(of(path, Some(1000), Some(&again)), installed("nEw123"));
+        assert_ne!(id("x1"), id("nEw123"));
+        assert_eq!(id("nEw123").as_str(), "nEw123");
+        for name in ["", "a b", "a\"", "$(id)", "a.b", "\u{e9}", &"a".repeat(33)] {
+            assert_eq!(Id::new(name), None, "{name}");
+            let odd = good.replace("\"x1\"", &format!("{name:?}"));
+            assert_eq!(of(path, Some(1000), Some(&odd)), Owner::Unrecognized);
+        }
         // The place, the name and the version are the same: still not Arcnix's.
         assert_eq!(of(path, Some(1000), None), Owner::External);
         assert_eq!(
