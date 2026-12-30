@@ -4917,6 +4917,15 @@ Arcnix 提供版本 {version}。	Version {version} is available from Arcnix.
 较新的版本需要更新的系统，例如 Ubuntu 24.04 或 Debian 13。	The newer version needs a newer system, such as Ubuntu 24.04 or Debian 13.
 较新的 Octoscode 需要更新的 Octos。请先更新 Octos。	The newer Octoscode needs a newer Octos. Update Octos first.
 选择“检查版本”，查看 Arcnix 是否提供更新。	Check versions to see whether Arcnix has an update.
+选择“检查版本”，查看 Arcnix 能否更新或移除它。	Check versions to see whether Arcnix can update or remove it.
+Arcnix 不会移除 Octos，因为此账号中的其他程序可能在使用它。	Arcnix does not remove Octos, since other programs of this account may use it.
+查看 Octoscode 移除	Review Octoscode removal
+此操作会移除 Arcnix 安装的 Octoscode {version}：程序 {path} 以及 Arcnix 对它的记录。	This removes Octoscode {version}, which Arcnix installed: the program {path} and Arcnix's record of it.
+设置、密钥、对话和项目会保留在服务器上，其他程序也会保留，包括 Octoscode 的其他副本。	Settings, keys, conversations and projects stay on the server, and so does every other program, also another copy of Octoscode.
+Octos 也会保留：此账号中的其他程序可能在使用它。如果它仍在后台运行，会一直运行到你结束 octos 进程为止。	Octos stays too: other programs of this account may use it. If it still runs in the background, it goes on until you end the octos process.
+从此账号中移除 Octoscode	Remove Octoscode from this account
+Arcnix 安装的 Octoscode 已移除。设置、密钥、对话和项目均保持原样。	The Octoscode that Arcnix installed is gone. Settings, keys, conversations and projects were left as they are.
+Arcnix 安装的 Octoscode 已移除。现在 Octoscode 会从 {path} 打开，该副本是在 Arcnix 之外安装的。	The Octoscode that Arcnix installed is gone. Octoscode now opens from {path}, which was installed outside Arcnix.
 更改未完成	Change unfinished
 查看恢复脚本	Review recovery
 查看 Octoscode 更新	Review Octoscode update

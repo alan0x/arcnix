@@ -339,7 +339,7 @@ When Octoscode or Octos is missing, App Center and the dialog offer **Review ins
 - **An old Octos is not replaced.** If the check showed that Octos is too old, no installation is offered until that is solved on the server.
 - **Requirements.** glibc 2.38 for Octos (Ubuntu 24.04, Debian 13) or 2.35 when only Octoscode is missing; 600 MB of free space, or 100 MB for Octoscode alone; curl or wget, tar, gzip for Octos and xz for Octoscode. The page and the script take them from the same place (`Requirements`). Older systems, musl and other processors get an explanation instead.
 - **Newer versions.** See below. A new package needs one entry more: raise `OLDEST_OCTOS` if the new Octoscode needs a newer Octos.
-- **Removing it.** Arcnix does not remove it yet. End the `octos` process, then delete the two paths above and the records. `~/.octos` also holds Octos's profiles, sessions and provider key.
+- **Removing it.** See below. Octos is removed by hand.
 
 #### Updating it
 
@@ -368,7 +368,8 @@ A removal of Octoscode is a change like an update, without a download and with n
 - **Only what Arcnix installed.** Octoscode has to be `Owner::Managed` (`Found::removal`). It does not have to say a version, so one that does not start any more can be removed. What goes is `~/.local/bin/octoscode` and `octoscode.json`. Folders stay, also if they are empty.
 - **What stays.** Settings, keys, conversations and projects, whatever else is in those folders, and Octos with its record. The script names no path of any of them.
 - **Octos is not removed.** Other programs of the account may use it, and nothing says which do: neither its record nor the running processes do. So there is no such offer, and a journal of one is not known. To remove it by hand, end the `octos` process, then delete the files that `octos.json` lists from `~/.octos/bin`, and `octos.json`. The rest of `~/.octos` is profiles, sessions and provider keys.
-- **Done when the record is gone.** The search says whether Arcnix's record for Octoscode is there (`Found::recorded`), also when another copy comes first in the `PATH`. That one alone would not tell whether Arcnix's own was removed.
+- **Ticked, read and started by hand.** App Center has **Review Octoscode removal** once a check showed that the files match. The dialog names the program and the record that go, says what stays, and shows the script. **Put in terminal** works only after **Remove Octoscode from this account** is ticked. The tick is for this one review: closing the dialog or a search that finds something else clears it.
+- **Done when the record is gone.** The search says whether Arcnix's record for Octoscode is there (`Found::recorded`), also when another copy comes first in the `PATH`. That one alone would not tell whether Arcnix's own was removed. Once a search finds the record gone, the page says so, and which other copy opens now, if there is one. Icons and buttons outside App Center go only if there is none; where the person put them is kept.
 - **Again.** The same script finds no record any more and changes nothing, also when a copy from elsewhere is in that place by then.
 
 ### Copilot on this computer (M3b)

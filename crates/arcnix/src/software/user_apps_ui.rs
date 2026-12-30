@@ -32,6 +32,9 @@ const MANAGED: &str = "The installed files match the Arcnix installation record.
 const MISMATCH: &str = "The installed files differ from the installation record. Arcnix will not manage this installation.";
 const UNRECOGNIZED: &str = "There is an installation record that this version of Arcnix does not recognize. Arcnix will not manage this installation.";
 const CHECK_FIRST: &str = "Check versions to see whether Arcnix has an update.";
+const CHECK_OCTOSCODE: &str = "Check versions to see whether Arcnix can update or remove it.";
+const OCTOS_STAYS: &str =
+    "Arcnix does not remove Octos, since other programs of this account may use it.";
 const SAME_VERSION: &str = "This is the version that Arcnix installs.";
 const UPDATE_OUTSIDE: &str = "Update this copy the way it was installed.";
 const UPDATE_GLIBC: &str =
@@ -246,8 +249,17 @@ fn scope(s: &State) -> Option<&'static str> {
 /// with this Arcnix: whether its publisher has a newer one is not asked, and not said.
 fn newer(found: &Found, component: Component) -> Vec<String> {
     let version = match found.compared(component) {
-        None if found.leftover.is_none() && found.update(component) == Err(Hold::Unverified) => {
-            return vec![CHECK_FIRST.into()];
+        None if !found.checked
+            && found.leftover.is_none()
+            && found.update(component) == Err(Hold::Unverified) =>
+        {
+            return vec![
+                match component {
+                    Component::Octoscode => CHECK_OCTOSCODE,
+                    Component::Octos => CHECK_FIRST,
+                }
+                .into(),
+            ];
         }
         None => return Vec::new(),
         Some((_, Ordering::Equal)) => return vec![SAME_VERSION.into()],
@@ -281,6 +293,9 @@ fn component(s: &State, component: Component) -> Vec<String> {
         };
         let mut lines = vec![version, owner(program).into()];
         lines.extend(newer(found, component));
+        if component == Component::Octos && program.owner.release().is_some() {
+            lines.push(OCTOS_STAYS.into());
+        }
         return lines;
     }
     let version = match component {
@@ -327,6 +342,12 @@ fn updates(s: &State, component: Component) -> bool {
     !s.octoscode_discovery.waiting() && found.is_some_and(|found| found.update(component).is_ok())
 }
 
+/// Whether a removal of Octoscode can be reviewed now.
+fn removable(s: &State) -> bool {
+    let found = s.octoscode_discovery.found();
+    !s.octoscode_discovery.waiting() && found.is_some_and(|found| found.removal().is_ok())
+}
+
 /// A line of the page: what it is about, and what there is to say, if anything.
 fn fact(
     state: Cage<State>,
@@ -369,6 +390,7 @@ fn octoscode_details(ui: Ui) -> impl Widget {
         })
     };
     let (check, again, stop, open) = (ui.clone(), ui.clone(), ui.clone(), ui.clone());
+    let remove = ui.clone();
     let update = move |component: Component, label: &'static str| {
         let ui = ui.clone();
         when(state.map(move |s| updates(s, component)), move || {
@@ -400,6 +422,7 @@ fn octoscode_details(ui: Ui) -> impl Widget {
         note("hint", |s| {
             s.octoscode_discovery.waiting().then(|| WAITING.to_owned())
         }),
+        note("hint", octoscode_ui::removed),
         col().class("user-app-facts").fill((
             fact(state, "Account", |s| vec![octoscode_ui::account(s)]),
             fact(state, "Its rights", |s| {
@@ -434,6 +457,13 @@ fn octoscode_details(ui: Ui) -> impl Widget {
             ),
             update(Component::Octoscode, "Review Octoscode update"),
             update(Component::Octos, "Review Octos update"),
+            when(state.map(removable), move || {
+                let remove = remove.clone();
+                btn("Review Octoscode removal", move || {
+                    remove.review_octoscode(Task::Remove)
+                })
+                .enabled(state.map(|s| s.terminal_available()))
+            }),
             when(state.map(|s| decision(s, APP).open_anyway), move || {
                 let open = open.clone();
                 btn("Open in terminal", move || {
@@ -671,6 +701,7 @@ pub(crate) mod tests {
             let program = found.octoscode.as_mut().unwrap();
             (program.owner, program.version) = (owner, version.map(|v| v.parse().unwrap()));
             found.octos.as_mut().unwrap().version = octos.parse().ok();
+            found.checked = version.is_some();
             component(&state(found), Component::Octoscode).split_off(2)
         };
         let available = format!("Version {OCTOSCODE_VERSION} is available from Arcnix.");
@@ -693,7 +724,7 @@ pub(crate) mod tests {
         assert_eq!(says(owner, Some("0.3.1"), "2.0.3"), [SAME_VERSION]);
         let newer = "It is newer than version 0.3.1, which Arcnix installs.";
         assert_eq!(says(Owner::External, Some("0.4.0"), "2.0.3"), [newer]);
-        assert_eq!(says(owner, None, "2.0.3"), [CHECK_FIRST]);
+        assert_eq!(says(owner, None, "2.0.3"), [CHECK_OCTOSCODE]);
         assert_eq!(
             says(Owner::Recorded(ours), Some("0.3.0"), "2.0.3"),
             [&*available]
@@ -701,8 +732,9 @@ pub(crate) mod tests {
         assert!(says(Owner::External, None, "2.0.3").is_empty());
     }
 
-    /// Each of the two has its own update, offered only for what Arcnix installed, and not while
-    /// another script waits in a terminal. A change that did not end is finished first.
+    /// Each of the two has its own update, and only Octoscode a removal, offered only for what
+    /// Arcnix installed, and not while another script waits in a terminal. A change that did not
+    /// end is finished first.
     #[test]
     fn an_update_is_offered_for_each_program_by_itself() {
         use arcnix_core::software::octoscode_management::{
@@ -728,15 +760,25 @@ pub(crate) mod tests {
             }
             found
         };
-        let offers =
-            || ["Review Octoscode update", "Review Octos update"].map(|label| bench.offers(label));
+        let offers = || {
+            [
+                "Review Octoscode update",
+                "Review Octos update",
+                "Review Octoscode removal",
+            ]
+            .map(|label| bench.offers(label))
+        };
         let (ours, server) = (Owner::Managed(octoscode), Owner::Managed(octos));
         for (first, second, expected) in [
-            (ours, server, [true, true]),
-            (ours, Owner::External, [true, false]),
-            (Owner::External, server, [false, true]),
-            (Owner::Recorded(octoscode), Owner::Mismatch, [false, false]),
-            (Owner::External, Owner::Unrecognized, [false, false]),
+            (ours, server, [true, true, true]),
+            (ours, Owner::External, [true, false, true]),
+            (Owner::External, server, [false, true, false]),
+            (
+                Owner::Recorded(octoscode),
+                Owner::Mismatch,
+                [false, false, false],
+            ),
+            (Owner::External, Owner::Unrecognized, [false, false, false]),
         ] {
             show(checked(first, second));
             assert_eq!(offers(), expected, "{first:?} {second:?}");
@@ -748,10 +790,10 @@ pub(crate) mod tests {
             found.plan(Task::Update(Component::Octos)).unwrap()
         });
         state.revise(|s| s.octoscode_discovery.wait_for_test(update));
-        assert_eq!(offers(), [false, false]);
+        assert_eq!(offers(), [false, false, false]);
         assert!(bench.texts().iter().any(|text| text == WAITING));
         bench.press("Stop waiting");
-        assert_eq!(offers(), [true, true]);
+        assert_eq!(offers(), [true, true, true]);
 
         let interrupted = Interrupted {
             change: Change::Update(Update {
@@ -769,7 +811,7 @@ pub(crate) mod tests {
                 unfinished: true,
                 ..checked(ours, server)
             });
-            assert_eq!(offers(), [false, false]);
+            assert_eq!(offers(), [false, false, false]);
             let said = state.with(|s| octoscode_ui::unfinished(s).unwrap());
             let times = bench.texts().iter().filter(|text| **text == said).count();
             assert_eq!(times, 1, "{:?}", bench.texts());
@@ -787,6 +829,8 @@ pub(crate) mod tests {
     fn every_line_is_translated() {
         let lines = [
             CHECK_FIRST,
+            CHECK_OCTOSCODE,
+            OCTOS_STAYS,
             SAME_VERSION,
             UPDATE_OUTSIDE,
             UPDATE_GLIBC,
@@ -811,6 +855,7 @@ pub(crate) mod tests {
             "Review recovery",
             "Review Octoscode update",
             "Review Octos update",
+            "Review Octoscode removal",
             "Outside Arcnix",
             "Installation scope",
             "Availability",

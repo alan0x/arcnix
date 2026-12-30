@@ -10,6 +10,11 @@ Checked with automated tests on macOS ARM64, and against the disposable Ubuntu 2
 - **At the same time.** While an update downloads, a second update and a recovery end at once and leave it alone. So does an installation, and an update while an installation runs.
 - **On the real server** (`octoscode_management_vm.rs`), with packages the publisher released earlier: Octoscode 0.3.0 to 0.3.1 beside someone else's Octos, and Octos 2.0.3-rc.13 to 2.0.3 beside someone else's Octoscode. Both were refused while the program ran, Octos also while `root` ran it; both were killed during the download and in the middle of moving files, found again as cut off, recovered, and then updated. Arcnix never installed these earlier packages, and knows them only in these tests.
 
+- **Removing.** Octoscode goes with its record, and nothing else is different, by comparison of the whole home folder. Anything that is not as expected stops it, first of all and again right before the change. It was ended with `kill -9` after each single file operation and recovered, like the update. The same script once more changes nothing, also when someone else's copy is in that place by then. A copy that appears during the removal stays.
+- **Removing, on the real server.** Octoscode 0.3.1 and Octos 2.0.3 as Arcnix installs them, with an Octos that Octoscode had started and what that wrote. Refused while Octoscode was open; killed right after the program was moved away, found as cut off, and undone; then removed. Octos, its record, its data and the account's own files kept their size, time and inode. A copy in another place and one in the same place were found as someone else's. Then Arcnix installed its own again.
+- **From the dialog.** The same test that installs through the dialog on the real server now removes through it: checked, ticked, typed, started, and gone once a search said so.
+- **The pages.** The update, recovery and removal dialogs and App Center's page in each state were drawn in a browser with the app's own styles, in English and Chinese, at widths from 480 to 1000 pixels.
+
 **No account has an update today:** the versions Arcnix installs are the newest it has, and the publisher's newest stable ones on this date. Not checked: a power loss, an NFS home folder, an x86-64 server, and the native window.
 
 ## Octoscode on the desktop, M2 (2026-12-29)

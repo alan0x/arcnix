@@ -4125,6 +4125,18 @@ pub(crate) mod tests {
             }
         }
 
+        /// Ticks the box with `label`, or clears it. One that is disabled takes no change.
+        pub(crate) fn tick(&self, label: &str, ticked: bool) {
+            let named = |id: &glory::render::NodeId| {
+                let tree = self.renderer.tree();
+                matches!(&tree.node(*id).unwrap().descriptor.view().props,
+                    glory::render::Props::Check(check) if check.label == label)
+            };
+            if let Some(id) = self.visible().into_iter().find(named) {
+                let _ = self.renderer.dispatch(id, Event::CheckedChanged(ticked));
+            }
+        }
+
         /// Types into the password field, if one shows.
         pub(crate) fn types(&self, text: &str) -> bool {
             let mut fields = self.fields();

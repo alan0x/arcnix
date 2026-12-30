@@ -55,9 +55,13 @@ const PLAN_CHANGED: &str =
     "What this account has changed since the script was shown. Review the installation again.";
 const CHANGE_CHANGED: &str = "What this account has is not what it was when you chose this. Nothing was changed. Look at Octoscode's page in App Center again.";
 const UPDATE_KEEPS: &str = "Settings, keys, conversations and projects stay as they are, and no other program is changed. What is replaced is kept until the update is done, and put back if anything goes wrong.";
-const UPDATE_OCTOSCODE: &str =
+const CLOSE_OCTOSCODE: &str =
     "Close Octoscode in every terminal first: the script stops while it runs.";
 const UPDATE_OCTOS: &str = "Every program of this account that uses this Octos gets the new version, also those Arcnix does not know. End the octos process first: the script stops while it runs.";
+const REMOVAL_KEEPS: &str = "Settings, keys, conversations and projects stay on the server, and so does every other program, also another copy of Octoscode.";
+const REMOVAL_OCTOS: &str = "Octos stays too: other programs of this account may use it. If it still runs in the background, it goes on until you end the octos process.";
+const REMOVAL_AGREE: &str = "Remove Octoscode from this account";
+const REMOVED: &str = "The Octoscode that Arcnix installed is gone. Settings, keys, conversations and projects were left as they are.";
 const CHANGE_START: &str = "Read the script first. Arcnix saves it as a private file in the home folder and types a line into a new terminal tab. The line checks that the file is still this script, then runs it. Press Enter there to start it, then choose Look again in App Center.";
 const RECOVERY_DONE: &str =
     "It was done. The script clears what it left, and changes nothing else.";
@@ -86,6 +90,8 @@ pub(crate) struct Discovery {
     check_error: String,
     /// What the script is for whose line was typed into a terminal. Whether it ran is not known.
     waiting: Option<Plan>,
+    /// A search found that what a removal was for is gone.
+    removed: bool,
     /// Look once more when something other than the terminal is in front again.
     look_again: bool,
     /// The server said that its system is none Octoscode runs on.
@@ -169,7 +175,7 @@ pub(crate) struct View {
     start: Option<Start>,
     /// What the person asked to review.
     review: Option<Task>,
-    /// The check an update is based on: the search the review starts with has to find the same.
+    /// The check a change is based on: the search the review starts with has to find the same.
     checked: Option<Found>,
     /// What is under review, as it was shown. Its script is the one that is saved.
     plan: Option<Plan>,
@@ -177,6 +183,8 @@ pub(crate) struct View {
     saving: Option<u64>,
     /// The line that runs the saved script, until its tab is open.
     installer: Option<String>,
+    /// The person ticked that Octoscode is to be removed. Nothing of a removal is saved before.
+    agreed: bool,
     error: String,
 }
 
@@ -261,9 +269,14 @@ fn folder_unknown(s: &State) -> bool {
 }
 
 /// Whether the script under review may be saved or its line typed: not while, or after, a search
-/// that did not confirm what it is for.
+/// that did not confirm what it is for, and a removal only if the person ticked it.
 fn confirmed(s: &State) -> bool {
-    idle(s) && s.octoscode_discovery.failed.is_empty()
+    idle(s) && s.octoscode_discovery.failed.is_empty() && (s.octoscode.agreed || !removing(s))
+}
+
+/// Whether the script that would remove Octoscode is shown.
+fn removing(s: &State) -> bool {
+    matches!(s.octoscode.plan, Some(Plan::Change(Change::Removal(_))))
 }
 
 /// The command to open it, or `None` while there is nothing to open.
@@ -346,7 +359,7 @@ fn change_lines(s: &State) -> Vec<String> {
         Some(Plan::Change(Change::Update(update))) => {
             let mut lines = vec![update_line(update.from, update.to), UPDATE_KEEPS.into()];
             match update.from.component {
-                Component::Octoscode => lines.push(UPDATE_OCTOSCODE.into()),
+                Component::Octoscode => lines.push(CLOSE_OCTOSCODE.into()),
                 Component::Octos => {
                     lines.push(UPDATE_OCTOS.into());
                     let octoscode = found.and_then(|found| found.octoscode.as_ref());
@@ -370,8 +383,38 @@ fn change_lines(s: &State) -> Vec<String> {
             }
             .into(),
         ],
-        Some(Plan::Install(_) | Plan::Change(Change::Removal(_))) | None => Vec::new(),
+        Some(Plan::Change(Change::Removal(release))) => {
+            let path = found.and_then(|found| Some(&*found.octoscode.as_ref()?.path));
+            let mut lines = vec![
+                format!(
+                    "This removes Octoscode {}, which Arcnix installed: the program {} and Arcnix's record of it.",
+                    release.version,
+                    path.unwrap_or_default()
+                ),
+                REMOVAL_KEEPS.into(),
+            ];
+            if found.is_some_and(|found| found.octos.is_some()) {
+                lines.push(REMOVAL_OCTOS.into());
+            }
+            lines.push(CLOSE_OCTOSCODE.into());
+            lines
+        }
+        Some(Plan::Install(_)) | None => Vec::new(),
     }
+}
+
+/// What to say once Arcnix's Octoscode was removed: that it is, and which one opens now, if there
+/// is another.
+pub(crate) fn removed(s: &State) -> Option<String> {
+    let known = &s.octoscode_discovery;
+    let found = known.found.as_ref().filter(|_| known.removed)?;
+    Some(match &found.octoscode {
+        None => REMOVED.into(),
+        Some(program) => format!(
+            "The Octoscode that Arcnix installed is gone. Octoscode now opens from {}, which was installed outside Arcnix.",
+            program.path
+        ),
+    })
 }
 
 /// What to know of a change that did not end, or of an installation.
@@ -504,7 +547,7 @@ impl Ui {
     }
 
     /// Opens the same dialog to read the script that installs what is missing, or changes what is
-    /// there. An update goes by the last check, which the search that starts now has to confirm.
+    /// there. A change goes by the last check, which the search that starts now has to confirm.
     pub(crate) fn review_octoscode(&self, task: Task) {
         let found = self.state.with(|s| s.octoscode_discovery.found.clone());
         self.show_octoscode(View {
@@ -696,6 +739,7 @@ impl Ui {
             if !showing(s) {
                 let view = std::mem::take(&mut s.octoscode);
                 s.octoscode_discovery.waiting = view.plan;
+                s.octoscode_discovery.removed = false;
                 s.octoscode_discovery.look_again = true;
             }
         });
@@ -799,9 +843,12 @@ pub(crate) fn apply(
             if let Some(plan) = &known.waiting
                 && plan.settled(&found)
             {
+                known.removed = matches!(plan, Plan::Change(Change::Removal(_)));
                 known.waiting = None;
                 known.look_again = false;
             }
+            // Arcnix installed it again, here or from another computer.
+            known.removed &= !found.recorded;
             known.failed.clear();
             known.found = Some(found);
             review(known, view);
@@ -966,6 +1013,16 @@ fn body(ui: &Ui) -> impl Widget + use<> {
                         let plan = s.octoscode.plan.as_ref();
                         plan.map(Plan::script).unwrap_or_default()
                     })),
+                when(state.map(removing), move || {
+                    sapid::checkbox()
+                        .class("preference-check")
+                        .label(i18n::bind(REMOVAL_AGREE))
+                        .checked(state.map(|s| s.octoscode.agreed))
+                        .enabled(state.map(|s| idle(s) && s.octoscode.installer.is_none()))
+                        .on_checked_change(move |agreed| {
+                            state.revise(|s| s.octoscode.agreed = agreed);
+                        })
+                }),
                 text().class("hint").content(i18n::bind(state.map(|s| {
                     match (&s.octoscode.installer, changing(s)) {
                         (Some(_), _) => SAVED,
@@ -1434,7 +1491,7 @@ mod tests {
             (
                 Component::Octoscode,
                 "This updates Octoscode 0.3.0,",
-                UPDATE_OCTOSCODE,
+                CLOSE_OCTOSCODE,
             ),
             (Component::Octos, "This updates Octos 2.0.2,", UPDATE_OCTOS),
         ] {
@@ -1486,6 +1543,127 @@ mod tests {
             answer(&bench, Ok(after));
             state.with(|s| assert!(!s.octoscode_discovery.waiting()));
         }
+    }
+
+    /// A removal says what goes and what stays. It is saved only once the person ticked it, and
+    /// only a search says that Octoscode is gone, or which other copy opens now.
+    #[test]
+    fn a_removal_is_ticked_first_and_told_by_a_search() {
+        let mut before = earlier();
+        before.recorded = true;
+        let bench = reviewing(&before, Task::Remove, searched(&before));
+        let state = bench.ui.state;
+        let script = before.plan(Task::Remove).unwrap().script();
+        let removes = "This removes Octoscode 0.3.0, which Arcnix installed: the program /home/arcnix/.local/bin/octoscode and Arcnix's record of it.";
+        for text in [
+            removes,
+            REMOVAL_KEEPS,
+            REMOVAL_OCTOS,
+            CLOSE_OCTOSCODE,
+            &script,
+        ] {
+            assert!(has(&bench, text), "{text}");
+        }
+        let (requests, kept) = crate::worker::request_channel();
+        state.revise(|s| s.worker = Some((1, requests)));
+        let saved = || {
+            kept.try_iter()
+                .find_map(|(request, _)| match request.action {
+                    Action::ServerApps(AppAction::OctoscodeInstaller(script)) => Some(script),
+                    _ => None,
+                })
+        };
+        assert!(!bench.offers("Put in terminal") && !bench.offers("Open in terminal"));
+        bench.press("Put in terminal");
+        bench.ui.save_octoscode_installer();
+        assert_eq!(saved(), None, "not ticked");
+        bench.tick(REMOVAL_AGREE, true);
+        assert!(bench.offers("Put in terminal"));
+        bench.tick(REMOVAL_AGREE, false);
+        assert!(!bench.offers("Put in terminal"));
+        bench.tick(REMOVAL_AGREE, true);
+        bench.press("Put in terminal");
+        assert_eq!(saved(), Some(script), "the one that was read");
+        state.revise(|s| {
+            let serial = s.octoscode.saving.unwrap();
+            let reply = Ok(Reply::OctoscodeInstaller("sh '/home/arcnix/x'".into()));
+            assert!(matches!(
+                apply(&mut s.session_mut(), serial, reply),
+                Ok(true)
+            ));
+        });
+        bench.ui.octoscode_ready();
+        state.with(|s| {
+            assert_eq!(s.terminal.staged(), ("sh '/home/arcnix/x'", None, false));
+            assert!(s.octoscode_discovery.waiting() && removed(s).is_none());
+            assert!(!s.octoscode.agreed, "for this one removal");
+        });
+
+        // Not run yet; and another copy that comes first says nothing about Arcnix's own.
+        answer(&bench, Ok(searched(&before)));
+        let mut other = searched(&before);
+        other.octoscode = program("/usr/local/bin/octoscode", "0.3.1");
+        answer(&bench, Ok(other.clone()));
+        state.with(|s| assert!(s.octoscode_discovery.waiting() && removed(s).is_none()));
+        // Its record is gone, and the program with it.
+        other.recorded = false;
+        let gone = Found {
+            octoscode: None,
+            ..other.clone()
+        };
+        answer(&bench, Ok(gone));
+        state.with(|s| {
+            assert!(!s.octoscode_discovery.waiting() && !decision(s).shortcut);
+            assert_eq!(removed(s).as_deref(), Some(REMOVED));
+        });
+        answer(&bench, Ok(other));
+        state.with(|s| {
+            assert!(decision(s).shortcut, "the other one still opens");
+            let said = removed(s).unwrap();
+            assert!(
+                said.contains("now opens from /usr/local/bin/octoscode,"),
+                "{said}"
+            );
+            let chinese = crate::i18n::translate_for(&said, Language::SimplifiedChinese);
+            assert!(
+                chinese.contains("会从 /usr/local/bin/octoscode 打开"),
+                "{chinese}"
+            );
+        });
+        // Installed by Arcnix again, there is nothing more to say about it.
+        answer(&bench, Ok(searched(&before)));
+        state.with(|s| assert!(removed(s).is_none()));
+    }
+
+    /// Ticked for what is shown: nothing of it holds for the next review, for another account, or
+    /// once a search finds something else.
+    #[test]
+    fn a_tick_is_for_one_removal() {
+        let before = earlier();
+        let ticked = || {
+            let bench = reviewing(&before, Task::Remove, searched(&before));
+            bench.tick(REMOVAL_AGREE, true);
+            assert!(bench.offers("Put in terminal"));
+            bench
+        };
+        let agreed = |bench: &Bench| bench.ui.state.with(|s| s.octoscode.agreed);
+        let bench = ticked();
+        bench.ui.close_dialog();
+        bench.ui.review_octoscode(Task::Remove);
+        answer(&bench, Ok(searched(&before)));
+        assert!(!agreed(&bench) && !bench.offers("Put in terminal"));
+
+        let bench = ticked();
+        switch_away(&bench);
+        assert!(!agreed(&bench));
+        switch_back(&bench);
+
+        let bench = ticked();
+        let mut now = searched(&before);
+        now.octoscode.as_mut().unwrap().owner = Default::default();
+        answer(&bench, Ok(now));
+        assert!(!agreed(&bench) && has(&bench, CHANGE_CHANGED));
+        assert!(!bench.offers("Put in terminal"));
     }
 
     /// Whatever the search finds different from the check ends the review before anything is
@@ -2381,8 +2559,12 @@ mod tests {
             PLAN_CHANGED,
             CHANGE_CHANGED,
             UPDATE_KEEPS,
-            UPDATE_OCTOSCODE,
+            CLOSE_OCTOSCODE,
             UPDATE_OCTOS,
+            REMOVAL_KEEPS,
+            REMOVAL_OCTOS,
+            REMOVAL_AGREE,
+            REMOVED,
             CHANGE_START,
             RECOVERY_DONE,
             RECOVERY_UNDO,
@@ -2418,6 +2600,9 @@ mod tests {
             let update = found.update(component).unwrap();
             let change = Change::Update(update);
             let mut s = State::new(AppConfig::default(), String::new(), String::new());
+            s.octoscode_discovery.answer_for_test(before.clone());
+            s.octoscode.plan = Some(Plan::Change(Change::Removal(before.removal().unwrap())));
+            let removal = change_lines(&s).remove(0);
             s.octoscode.plan = Some(Plan::Change(change));
             s.octoscode_discovery.answer_for_test(found.clone());
             let mut lines = change_lines(&s);
@@ -2434,14 +2619,21 @@ mod tests {
                 ..found
             });
             lines.extend(unfinished(&s));
+            lines.push(removal);
+            let interrupted = arcnix_core::software::octoscode_management::Interrupted {
+                change: Change::Removal(before.removal().unwrap()),
+                step: Step::BackedUp,
+            };
+            s.octoscode_discovery.answer_for_test(Found {
+                leftover: Some(Leftover::Known(interrupted)),
+                ..before.clone()
+            });
+            lines.extend(unfinished(&s));
             for line in lines {
                 let chinese = crate::i18n::translate_for(&line, Language::SimplifiedChinese);
                 assert!(chinese != line && !chinese.contains('{'), "{line}");
-                if line.contains(update.from.version) {
-                    assert!(
-                        chinese.contains(update.from.version)
-                            && chinese.contains(update.to.version)
-                    );
+                for version in [update.from.version, update.to.version] {
+                    assert_eq!(chinese.contains(version), line.contains(version), "{line}");
                 }
             }
         }
@@ -2645,20 +2837,24 @@ mod tests {
         state.with(|s| assert!(!decision(s).status.installed() && !shortcut(s)));
 
         // Enter. Only another search says that it is there.
-        let log = "/var/tmp/arcnix-octoscode-dialog.log";
-        let line = arcnix_core::automation::remote_tasks::quote(&format!("{line}; echo ENDED"));
-        first.exec(&format!(
-            "rm -f {log}; nohup sh -c {line} > {log} 2>&1 < /dev/null &"
-        ))?;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
-        let said = loop {
-            let said = first.exec(&format!("cat {log}"))?.stdout;
-            if said.ends_with("ENDED\n") || std::time::Instant::now() > deadline {
-                break said;
-            }
-            std::thread::sleep(std::time::Duration::from_secs(1));
+        let enter = |line: &str| -> anyhow::Result<String> {
+            let log = "/var/tmp/arcnix-octoscode-dialog.log";
+            let line = arcnix_core::automation::remote_tasks::quote(&format!("{line}; echo ENDED"));
+            first.exec(&format!(
+                "rm -f {log}; nohup sh -c {line} > {log} 2>&1 < /dev/null &"
+            ))?;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+            let said = loop {
+                let said = first.exec(&format!("cat {log}"))?.stdout;
+                if said.ends_with("ENDED\n") || std::time::Instant::now() > deadline {
+                    break said;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            };
+            first.exec(&format!("rm -f {log}"))?;
+            Ok(said)
         };
-        first.exec(&format!("rm -f {log}"))?;
+        let said = enter(&line)?;
         assert!(said.contains("Installed Octoscode"), "{said}");
         state.with(|s| assert!(!decision(s).status.installed()));
         bench.ui.find_octoscode();
@@ -2740,6 +2936,47 @@ mod tests {
         assert!(command.contains("/home/denied/.local/bin/octoscode"));
         let version = first.exec(&format!("{command} --version"))?.stdout;
         assert!(version.starts_with("octoscode 0.3.1"), "{version}");
+
+        // Removed again: checked, read, ticked, typed, and gone once a search says so. Octos and
+        // the account's own files stay, and a copy from elsewhere opens after that.
+        let kept_files = r#"cd "$HOME" && echo key > .octos/mine && find .octos .arcnix/user-apps/octoscode/octos.json -type f -printf '%p %s %T@ %i\n' | sort"#;
+        bench.ui.check_octoscode();
+        front(&first);
+        let stays = first.exec(kept_files)?.stdout;
+        ensure!(stays.contains("octos.json") && stays.contains(".octos/bin/octos "));
+        bench.ui.review_octoscode(Task::Remove);
+        front(&first);
+        assert!(has(&bench, REMOVAL_KEEPS) && !bench.offers("Put in terminal"));
+        bench.tick(REMOVAL_AGREE, true);
+        bench.press("Put in terminal");
+        assert_eq!(front(&first), 1);
+        let line = typed();
+        bench.ui.find_octoscode();
+        front(&first);
+        state.with(|s| assert!(shortcut(s) && s.octoscode_discovery.waiting()));
+        let said = enter(&line)?;
+        assert!(said.contains("Removed Octoscode"), "{said}");
+        bench.ui.find_octoscode();
+        front(&first);
+        state.with(|s| {
+            assert!(!shortcut(s) && !s.octoscode_discovery.waiting());
+            assert_eq!(removed(s).as_deref(), Some(REMOVED));
+        });
+        let find = kept_files.replace("echo key > .octos/mine && ", "");
+        assert_eq!(first.exec(&find)?.stdout, stays);
+        first.exec(&format!(
+            "printf '#!/bin/sh\\n' > {program} && chmod 700 {program}"
+        ))?;
+        bench.ui.find_octoscode();
+        front(&first);
+        state.with(|s| {
+            assert!(shortcut(s));
+            let said = removed(s).unwrap();
+            assert!(
+                said.contains("now opens from /home/denied/.local/bin/octoscode,"),
+                "{said}"
+            );
+        });
 
         drop(installed);
         assert_eq!(first.exec(list)?.stdout, before.0, "nothing else is left");
