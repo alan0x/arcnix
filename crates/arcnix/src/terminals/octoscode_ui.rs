@@ -32,7 +32,7 @@ const RUNS_AS_ROOT: &str = "Octoscode is a separate agent that runs on this serv
 const RUNS_UNKNOWN: &str = "Octoscode is a separate agent that runs on this server, with all the rights of the account you are signed in with. Arcnix could not check whether that is root.";
 const APPROVALS: &str = "Arcnix does not supervise it. Copilot's approvals, redaction and activity log do not apply. Octoscode follows its own permission mode, which you change there with /permissions. In Full Access it does not ask before it acts.";
 const CREDENTIALS: &str = "It uses its own AI provider key, which you enter in Octoscode and which is kept on this server. Arcnix never sends the key saved on this computer.";
-const STAYS: &str = "Octoscode starts an Octos server in the background here. It can keep running after you close the terminal, until you end the octos process.";
+const STAYS: &str = "Octoscode starts Octos in the background. It may keep running after you close the terminal. Other sessions may also use it.";
 
 const LOOKING: &str = "Looking for Octoscode on this server…";
 const CHECKING: &str = "Checking the versions…";
@@ -49,24 +49,25 @@ const INSTALL_LIMITS: &str = "The script needs no administrator access, starts n
 const INSTALL_START: &str = "Read the script first. Arcnix saves it as a private file in the home folder and types a line into a new terminal tab. The line checks that the file is still this script, then runs it. Press Enter there to install, then choose Look again in App Center.";
 const NO_PLATFORM: &str = "Arcnix has no Octoscode installation for this system. Install it on the server as its publisher describes.";
 const NO_GLIBC: &str = "Arcnix cannot install the missing programs here: the published packages need a newer system, such as Ubuntu 24.04 or Debian 13.";
-pub(crate) const UNFINISHED: &str = "An installation is still running for this account, or was cut off. If none is running, remove the folder ~/.arcnix/user-apps/octoscode/lock on the server before installing again.";
-const RECORDS: &str = "The folder ~/.arcnix/user-apps/octoscode on this server holds something this version of Arcnix does not recognize, or is not a plain folder of this account. Arcnix leaves it as it is, and offers no installation until you have looked at it and moved it away.";
+pub(crate) const UNFINISHED: &str = "An operation may still be running or may have stopped early. Check the server terminals and installation records before retrying. Leave ~/.arcnix/user-apps/octoscode/lock in place until you confirm it is stale.";
+const RECORDS: &str = "Arcnix cannot verify the folder ~/.arcnix/user-apps/octoscode or its contents for this account. Installation is paused. Keep the files in place and check their origin.";
 const PLAN_CHANGED: &str =
     "What this account has changed since the script was shown. Review the installation again.";
 const CHANGE_CHANGED: &str = "What this account has is not what it was when you chose this. Nothing was changed. Look at Octoscode's page in App Center again.";
 const UPDATE_KEEPS: &str = "Settings, keys, conversations and projects stay as they are, and no other program is changed. What is replaced is kept until the update is done, and put back if anything goes wrong.";
 const CLOSE_OCTOSCODE: &str =
     "Close Octoscode in every terminal first: the script stops while it runs.";
-const UPDATE_OCTOS: &str = "Every program of this account that uses this Octos gets the new version, also those Arcnix does not know. End the octos process first: the script stops while it runs.";
+const UPDATE_OCTOS: &str = "This update affects every program using this copy of Octos. The script stops if it is running. Before stopping this instance, check which sessions and programs use it.";
 const REMOVAL_KEEPS: &str = "Settings, keys, conversations and projects stay on the server, and so does every other program, also another copy of Octoscode.";
-const REMOVAL_OCTOS: &str = "Octos stays too: other programs of this account may use it. If it still runs in the background, it goes on until you end the octos process.";
+const REMOVAL_OCTOS: &str =
+    "Octos and its files stay. Other programs may still be using this instance.";
 const REMOVAL_AGREE: &str = "Remove Octoscode from this account";
 const REMOVED: &str = "The Octoscode that Arcnix installed is gone. Settings, keys, conversations and projects were left as they are.";
 const CHANGE_START: &str = "Read the script first. Arcnix saves it as a private file in the home folder and types a line into a new terminal tab. The line checks that the file is still this script, then runs it. Press Enter there to start it, then choose Look again in App Center.";
 const RECOVERY_DONE: &str =
     "It was done. The script clears what it left, and changes nothing else.";
 const RECOVERY_UNDO: &str = "The script undoes it. It touches only what belongs to it, keeps everything if someone else changed something meanwhile, and stops if it is still running.";
-const UNKNOWN_CHANGE: &str = "A change of these programs is running for this account, or was cut off, and this version of Arcnix does not recognize it. Finish it with the version of Arcnix that started it. Until then nothing can be installed or changed.";
+const UNKNOWN_CHANGE: &str = "Arcnix cannot identify this operation. Keep the journal and backups. Check whether it is still running. If it stopped, use the version of Arcnix that started it to review recovery.";
 const LOCATING: &str = "Asking the server which folder the terminal is in…";
 const CHECKING_FOLDER: &str = "Checking the folder on this server…";
 const NO_FOLDER: &str = "This account cannot open that folder: it is not there, or access is denied. Nothing was started. Choose another folder.";

@@ -280,10 +280,14 @@ runs without **Enter**, a file that was not checked is changed, or a key gets ou
    the new package with `--build-features`.
 3. Publish a new version. Do not move a tag or replace a package.
 
-Without the feature Arcnix shows no trace of Octoscode, and does not touch what is on a server: the
-programs, Octos, keys, conversations and Arcnix's records stay and go on working. People can open
-Octoscode in any terminal as `~/.local/bin/octoscode`, or remove it by hand as the help page says. **If an update or
-removal was cut off, recover it before going back** to a version without the feature.
+Rolling back the desktop leaves remote programs, records and user data in place. Before switching
+to a build without Octoscode, finish any interrupted update or removal with a version that
+recognizes the transaction. If recovery cannot be verified, preserve the journal and backups
+and seek help before using the affected installation.
+
+For a verified Arcnix installation, the account can still launch Octoscode over SSH with
+`env OCTOSCODE_NO_AUTO_INSTALL=1 "$HOME/.local/bin/octoscode"`. For an external copy, verify
+the actual executable path and use that path with the same setting. Rollback requires no remote removal.
 
 A later version has to go on reading the records and journals of this one. An Arcnix that finds a
 newer kind of record offers no installation, update or removal, and leaves everything as it is.

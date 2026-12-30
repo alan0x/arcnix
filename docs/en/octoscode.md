@@ -22,14 +22,14 @@ They share no key, conversation, process or approval. Arcnix does not supervise 
 
 ## Where it works
 
-| Server | Find and open | Install, update, remove |
+| Server | Find and open | Install |
 | --- | --- | --- |
 | Linux, x86-64 or ARM64, glibc 2.38 or later (Ubuntu 24.04, Debian 13) | Yes | Yes |
 | The same with glibc 2.35 to 2.37 (Ubuntu 22.04) | Yes | Only Octoscode, where a suitable Octos is already there |
 | Older Linux, or musl such as Alpine | Yes, if you installed it yourself | No |
-| macOS | Yes, but never tried on a real one | No |
+| macOS | Implemented, awaiting verification on a macOS server | No |
 
-An installation needs 700 MB of free space for both programs, `curl` or `wget`, `tar`, `gzip` and `xz`, and downloads up to 110 MB from GitHub. The server must allow a terminal.
+Installing both programs requires 700 MB of free space, `curl` or `wget`, `tar`, `gzip`, `xz` and `sha256sum`. The server downloads up to 110 MB from GitHub. It must allow a terminal, and the installation folders must be on the same file system as your home folder.
 
 ## Install it
 
@@ -45,21 +45,24 @@ It is installed **for this account only**, in `~/.local/bin/octoscode` and `~/.o
 
 Choose Octoscode on the server's desktop, in App Center, in a folder's menu in Files, or in the terminal's toolbar. Check the account and folder, choose **Open in terminal**, and press **Enter** in the new tab. In the dialog's folder field, empty means the home folder.
 
-Octoscode starts a server of its own, Octos, in the background. **It can go on running after you close the tab.** To stop it, end the `octos` process.
+Arcnix disables automatic downloads of a missing Octos server when it launches Octoscode. **Octos can keep running after you close the tab.** Before stopping an instance, check its account and executable path and make sure no other session or application needs it. If unsure, leave it running.
 
 ## Update or remove it
 
-First choose **Check versions**. It runs each program once with `--version` and compares the files with the record Arcnix keeps. Update and removal are offered only for files that Arcnix installed and nobody changed. A copy you installed some other way can be opened, and is never changed.
+Choose **Check versions** to run each program once with `--version` and compare its files with the installation records. Arcnix offers an update only when it has a newer compatible package for a verified installation. You can open an external copy, but Arcnix will leave its files alone.
 
-Both are scripts, like the installation: review, **Put in terminal**, **Enter**, **Look again**. Close Octoscode first. A script stops if the program runs, and it never ends a program for you.
+Close Octoscode in all terminals for this account. Read the proposed changes and the script. For removal, check **Remove Octoscode from this account** after confirming the executable path. Choose **Put in terminal**, press **Enter** in that tab, then choose **Look again**. If the program is running, the script stops and leaves the program running.
 
-**Removing takes away** the `octoscode` program and Arcnix's record of it. **It keeps** your settings, provider key, conversations and projects, and Octos, which other programs may use. To remove Octos too, end the `octos` process and delete `~/.octos/bin`. The rest of `~/.octos` is your own data: profiles, sessions and the key.
+**Removal affects only the verified Octoscode executable and its Arcnix record.** Your settings, provider key, conversations, projects and Octos stay on the server. Other programs may share Octos. Keep `~/.octos/bin` intact, including any unrelated tools. If a different copy of Octoscode remains available, check its path before opening it.
 
 ## If something was cut off
 
-- **During an installation:** what it had put in place is taken back. After a power loss or `kill -9` a folder `~/.arcnix/user-apps/octoscode/lock` can stay. Make sure that no installation runs, delete that folder, and look again.
-- **During an update or removal:** App Center offers **Review recovery**. That script puts back what was there, or finishes a change that was already complete. If something differs from what it expects, it changes nothing, says what, and keeps all copies. Move what it names aside, and run it again.
-- **A script you never ran** stays as `~/.arcnix-octoscode.*` and can be deleted.
+Check the original terminal and other sessions on the server first. A script can keep running after disconnection. Wait for any active operation to finish, then choose **Look again** in App Center.
+
+- **Installation.** The installer tries to undo an ordinary failure. A forced stop or power loss can leave partial files, records or a lock. Inspect the installed files and `~/.arcnix/user-apps/octoscode/`. A lock alone does not tell you whether rollback succeeded. Only remove the empty `lock` directory if you have verified that no operation is active, no transaction or unresolved files remain and the lock is stale. Otherwise leave it in place.
+- **Recognized update or removal.** Choose **Review recovery**. Read the script before starting it. It restores the previous version or finishes cleanup for a committed change. If it reports a conflict, preserve `transaction.json`, the `change/` folder and the lock. Move a conflicting file aside only if you know it is your own separate file. Choose **Look again** and review recovery again. If unsure, stop.
+- **Unrecognized transaction.** Arcnix explains why it cannot offer recovery. Keep the records, backups and lock intact. Check with the version of Arcnix that started the operation. If it cannot verify the transaction, ask the server administrator for help.
+- **Unstarted script.** You can discard the specific `~/.arcnix-octoscode.*` file shown in that tab after confirming you never ran it and no other session needs it.
 
 ## Limits to know about
 

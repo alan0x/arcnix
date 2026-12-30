@@ -446,8 +446,9 @@ finish() {
         status=1
         echo "$stuck"
         echo "$faults" | sort -u | sed 's/^/  /'
-        echo "What this keeps is in $change, with what was there before in $change/old. Move files above that are yours elsewhere, then choose Look again in Arcnix and review the recovery."
-        echo "To keep everything as it is now instead, remove $change, $journal and $store/lock."
+        echo "Keep the journal at $journal, the backups in $change and the lock at $store/lock."
+        echo "Only move a conflicting file if you know it is yours and separate from this operation. If unsure, stop here."
+        echo "After resolving the conflict, choose Look again in Arcnix and review recovery."
     elif [ -n "$at" ]; then
         if [ -n "$well" ]; then echo "$well"; fi
         clean || status=1
@@ -765,7 +766,7 @@ take_lock
 /// puts new files in place.
 const CHANGE: &str = r#"nothing "$journal" || fail "an earlier change was not finished. Choose Look again in Arcnix"
 nothing "$change" || fail "$change is there already, and is not of this change"
-mkdir "$store/lock" || fail "an installation may be running. If none is, remove $store/lock and run this again"
+mkdir "$store/lock" || fail "an installation may be running. Keep $store/lock until you have checked for running operations and inspected the installation records."
 locked=yes
 
 # Whether everything is what you read about, and at rest. Asked first of all, and again right
@@ -2741,6 +2742,11 @@ fi"#,
                 bench.put(&path, "mine");
                 let (code, said) = bench.recover(change);
                 assert!(code == Some(1) && said.contains(&path), "{said}");
+                assert!(
+                    said.contains("Keep the journal") && said.contains("If unsure, stop"),
+                    "{said}"
+                );
+                assert!(bench.there(&bench.store("transaction.json")));
                 assert_eq!(bench.read(&path), "mine");
                 std::fs::remove_file(bench.home.join(&path)).unwrap();
                 for folder in ["change/new", "change/old", "change"] {

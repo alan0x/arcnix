@@ -401,7 +401,7 @@ pub(super) fn script(octoscode: Option<&Release>, octos: Option<&Release>) -> St
 if [ -e "$store/transaction.json" ] || [ -L "$store/transaction.json" ]; then
     fail "a change of what is installed was not finished. In Arcnix, choose Look again"
 fi
-mkdir "$store/lock" || fail "another installation may be running. If none is, remove $store/lock and run this again"
+mkdir "$store/lock" || fail "another installation may be running. Keep $store/lock until you have checked for running operations and inspected the installation records."
 locked=yes
 
 # Before anything is downloaded.
@@ -1199,7 +1199,10 @@ mod tests {
             said.contains("another installation may be running"),
             "{said}"
         );
-        assert!(said.contains(&lock), "names what to remove: {said}");
+        assert!(
+            said.contains(&lock) && said.contains("checked for running operations"),
+            "{said}"
+        );
         assert_eq!(bench.all(), before);
 
         // Its own is held while it downloads, and gone afterwards, however it ended.

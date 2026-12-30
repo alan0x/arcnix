@@ -4858,7 +4858,7 @@ Octoscode 是在此服务器上运行的独立代理。此账号是 root，因�
 Octoscode 是在此服务器上运行的独立代理，拥有你当前登录账号的全部权限。Arcnix 无法检查该账号是否为 root。	Octoscode is a separate agent that runs on this server, with all the rights of the account you are signed in with. Arcnix could not check whether that is root.
 Arcnix 不监管它。Copilot 的批准、脱敏和活动记录均不适用。Octoscode 遵循自己的权限模式，你可以在其中用 /permissions 更改。在 Full Access 模式下，它执行操作前不会询问。	Arcnix does not supervise it. Copilot's approvals, redaction and activity log do not apply. Octoscode follows its own permission mode, which you change there with /permissions. In Full Access it does not ask before it acts.
 它使用自己的 AI 服务商密钥，由你在 Octoscode 中输入，并保存在此服务器上。Arcnix 绝不会发送保存在此计算机上的密钥。	It uses its own AI provider key, which you enter in Octoscode and which is kept on this server. Arcnix never sends the key saved on this computer.
-Octoscode 会在此服务器的后台启动一个 Octos 服务器。关闭终端后它可能会继续运行，直到你结束 octos 进程。	Octoscode starts an Octos server in the background here. It can keep running after you close the terminal, until you end the octos process.
+Octoscode 会在后台启动 Octos。关闭终端后，Octos 可能继续运行，其他会话也可能在使用它。	Octoscode starts Octos in the background. It may keep running after you close the terminal. Other sessions may also use it.
 正在此服务器上查找 Octoscode…	Looking for Octoscode on this server…
 未找到此账号可用的 Octoscode。Arcnix 查找了该账号登录 shell 的程序路径以及常用安装文件夹。	Octoscode was not found for this account. Arcnix looked where the account's login shell finds programs, and in the usual install folders.
 未找到 Octoscode 所需的 Octos 服务器。Octoscode 通常会在启动时自动下载；Arcnix 关闭了自动下载，因此除非其设置指定了其他服务器，否则它会报错并停止。	The Octos server that Octoscode needs was not found. Octoscode would normally download it when it starts; Arcnix turns that off, so it will stop with an error unless its settings name another server.
@@ -4887,7 +4887,7 @@ Octoscode 是带终端界面的编程助手。它在服务器上的项目文件�
 发布者的 GitHub 发布版本，由此服务器下载。	The publisher's releases on GitHub, downloaded by this server.
 在 Arcnix 之外安装。Arcnix 可以打开它，但不会更新或移除它。	Installed outside Arcnix. Arcnix can open it, and does not update or remove it.
 脚本已放入终端标签页，在其中按 Enter 键后才会运行。完成后，请选择“重新查找”。如果没有运行，可以删除它在主文件夹中留下的 ~/.arcnix-octoscode.* 文件。	The script is in a terminal tab and runs once you press Enter there. When it is done, choose Look again. If you did not run it, you can delete the file ~/.arcnix-octoscode.* it left in the home folder.
-此账号有一个安装仍在运行，或曾被中断。如果没有正在运行的安装，请先在服务器上移除文件夹 ~/.arcnix/user-apps/octoscode/lock，然后再安装。	An installation is still running for this account, or was cut off. If none is running, remove the folder ~/.arcnix/user-apps/octoscode/lock on the server before installing again.
+操作可能仍在运行，也可能已中断。重试前请检查服务器上的终端和安装记录。确认锁已失效前，请保留 ~/.arcnix/user-apps/octoscode/lock。	An operation may still be running or may have stopped early. Check the server terminals and installation records before retrying. Leave ~/.arcnix/user-apps/octoscode/lock in place until you confirm it is stale.
 尚未检查	Not checked yet
 缺少 Octos	Octos is missing
 Octos 版本过旧	Octos is too old
@@ -4923,7 +4923,7 @@ Arcnix 不会移除 Octos，因为此账号中的其他程序可能在使用它�
 查看 Octoscode 移除	Review Octoscode removal
 此操作会移除 Arcnix 安装的 Octoscode {version}：程序 {path} 以及 Arcnix 对它的记录。	This removes Octoscode {version}, which Arcnix installed: the program {path} and Arcnix's record of it.
 设置、密钥、对话和项目会保留在服务器上，其他程序也会保留，包括 Octoscode 的其他副本。	Settings, keys, conversations and projects stay on the server, and so does every other program, also another copy of Octoscode.
-Octos 也会保留：此账号中的其他程序可能在使用它。如果它仍在后台运行，会一直运行到你结束 octos 进程为止。	Octos stays too: other programs of this account may use it. If it still runs in the background, it goes on until you end the octos process.
+Octos 及其文件会保留。其他程序可能仍在使用这个实例。	Octos and its files stay. Other programs may still be using this instance.
 从此账号中移除 Octoscode	Remove Octoscode from this account
 Arcnix 安装的 Octoscode 已移除。设置、密钥、对话和项目均保持原样。	The Octoscode that Arcnix installed is gone. Settings, keys, conversations and projects were left as they are.
 Arcnix 安装的 Octoscode 已移除。现在 Octoscode 会从 {path} 打开，该副本是在 Arcnix 之外安装的。	The Octoscode that Arcnix installed is gone. Octoscode now opens from {path}, which was installed outside Arcnix.
@@ -4935,7 +4935,7 @@ Arcnix 安装的 Octoscode 已移除。现在 Octoscode 会从 {path} 打开，�
 此操作会将 Arcnix 安装的 Octos {from} 更新到版本 {to}。软件包来自发布者在 GitHub 上的发布版本，并会与脚本中的 SHA-256 摘要核对。	This updates Octos {from}, which Arcnix installed, to version {to}. The package comes from the publisher's releases on GitHub and is checked against the SHA-256 digests in the script.
 设置、密钥、对话和项目保持不变，也不会更改其他程序。被替换的内容会保留到更新完成；如果出现任何问题，会将其放回原处。	Settings, keys, conversations and projects stay as they are, and no other program is changed. What is replaced is kept until the update is done, and put back if anything goes wrong.
 请先在所有终端中关闭 Octoscode：如果它正在运行，脚本会停止。	Close Octoscode in every terminal first: the script stops while it runs.
-此账号中使用此 Octos 的所有程序都会改用新版本，包括 Arcnix 不知道的程序。请先结束 octos 进程：如果它正在运行，脚本会停止。	Every program of this account that uses this Octos gets the new version, also those Arcnix does not know. End the octos process first: the script stops while it runs.
+更新会影响使用此 Octos 副本的所有程序。若它正在运行，脚本会停止。停止该实例前，请先核实哪些会话和程序在使用它。	This update affects every program using this copy of Octos. The script stops if it is running. Before stopping this instance, check which sessions and programs use it.
 位于 {path} 的 Octoscode 不是由 Arcnix 安装的，它也使用此 Octos。	The Octoscode at {path} was not installed by Arcnix. It uses this Octos too.
 请先阅读脚本。Arcnix 会将其保存为主文件夹中的私有文件，并在新的终端标签页中输入一行命令。该命令会先检查文件是否仍为此脚本，然后运行它。在其中按 Enter 键启动脚本，然后在应用中心选择“重新查找”。	Read the script first. Arcnix saves it as a private file in the home folder and types a line into a new terminal tab. The line checks that the file is still this script, then runs it. Press Enter there to start it, then choose Look again in App Center.
 此账号中的程序与你选择此操作时不同。未做任何更改。请重新查看应用中心的 Octoscode 页面。	What this account has is not what it was when you chose this. Nothing was changed. Look at Octoscode's page in App Center again.
@@ -4944,7 +4944,7 @@ Arcnix 安装的 Octoscode 已移除。现在 Octoscode 会从 {path} 打开，�
 移除 Octoscode {version} 的操作仍在此账号中运行，或曾被中断。	The removal of Octoscode {version} is still running for this account, or was cut off.
 操作已经完成。脚本只清理它留下的内容，不会更改其他内容。	It was done. The script clears what it left, and changes nothing else.
 脚本会撤销此操作。它只处理属于该操作的内容；如果其他人在此期间做了更改，则保留全部内容；如果该操作仍在运行，则会停止。	The script undoes it. It touches only what belongs to it, keeps everything if someone else changed something meanwhile, and stops if it is still running.
-对这些程序的更改正在此账号中运行，或曾被中断，而此版本的 Arcnix 无法识别它。请使用启动它的 Arcnix 版本来完成。在此之前，无法安装或更改任何内容。	A change of these programs is running for this account, or was cut off, and this version of Arcnix does not recognize it. Finish it with the version of Arcnix that started it. Until then nothing can be installed or changed.
+Arcnix 无法识别此操作。请保留事务日志和备份，检查操作是否仍在运行。如果已经中断，请使用发起操作的 Arcnix 版本查看恢复选项。	Arcnix cannot identify this operation. Keep the journal and backups. Check whether it is still running. If it stopped, use the version of Arcnix that started it to review recovery.
 Arcnix 之外	Outside Arcnix
 安装范围	Installation scope
 安装给	Installed for
@@ -4955,7 +4955,7 @@ x86-64 或 ARM64 Linux，glibc {glibc} 或更高版本，以及 {space} MB 可�
 以下程序：curl 或 wget，以及 tar 和 gzip。	These programs: curl or wget, tar and gzip.
 以下程序：curl 或 wget，以及 tar、gzip 和 xz。	These programs: curl or wget, tar, gzip and xz.
 Arcnix 尚未运行这些程序。“检查版本”会对每个程序各运行一次，仅使用 --version，并将 Arcnix 有记录的文件与记录核对。	Arcnix has not run these programs. Check versions runs each of them once, with --version only, and compares the files Arcnix has a record for.
-此服务器上的文件夹 ~/.arcnix/user-apps/octoscode 含有此版本的 Arcnix 无法识别的内容，或者不是此账号的普通文件夹。Arcnix 会保持原样，在你查看并移走这些内容之前不提供安装。	The folder ~/.arcnix/user-apps/octoscode on this server holds something this version of Arcnix does not recognize, or is not a plain folder of this account. Arcnix leaves it as it is, and offers no installation until you have looked at it and moved it away.
+Arcnix 无法核实此账号的 ~/.arcnix/user-apps/octoscode 文件夹或其中的内容。安装已暂停。请保留原文件并核实来源。	Arcnix cannot verify the folder ~/.arcnix/user-apps/octoscode or its contents for this account. Installation is paused. Keep the files in place and check their origin.
 正在向服务器查询终端当前所在的文件夹…	Asking the server which folder the terminal is in…
 正在检查此服务器上的文件夹…	Checking the folder on this server…
 此账号无法打开该文件夹：文件夹不存在，或访问被拒绝。未启动任何内容。请选择其他文件夹。	This account cannot open that folder: it is not there, or access is denied. Nothing was started. Choose another folder.

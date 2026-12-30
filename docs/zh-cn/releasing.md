@@ -250,7 +250,9 @@ set `publish = false` in their Cargo manifests.
 2. 在 `tools/release_targets.py` 中移除该平台的 `octoscode`，恢复测试，并用 `--build-features` 检查新安装包。
 3. 发布新版本。不要移动标签或替换安装包。
 
-没有此特性的 Arcnix 不会显示任何 Octoscode 内容，也不会触碰服务器上的内容：程序、Octos、密钥、对话和 Arcnix 的记录都会保留并继续可用。用户可以在任意终端中以 `~/.local/bin/octoscode` 打开 Octoscode，或按帮助页面的说明手动移除。**如果更新或移除曾中断，请先完成恢复，再退回**没有此特性的版本。
+回退桌面应用会保留服务器上的程序、记录和用户数据。切换到不含 Octoscode 的版本前，请先用能识别该事务的版本完成中断的更新或移除。若无法核实恢复条件，请保留日志和备份，寻求帮助后再使用受影响的安装。
+
+对于经核实的 Arcnix 托管安装，用户仍可在对应账号的 SSH 终端运行 `env OCTOSCODE_NO_AUTO_INSTALL=1 "$HOME/.local/bin/octoscode"`。若使用外部副本，请核实并改用它的实际可执行文件路径，保留相同的环境变量设置。回退无需移除远端程序。
 
 以后的版本必须能继续读取此版本的记录和日志。Arcnix 发现更新格式的记录时，不提供安装、更新或移除，并保持一切原样。
 
