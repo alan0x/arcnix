@@ -52,8 +52,8 @@ pub enum Action {
     ComposeList,
     /// Whether the server has Octoscode, and where. Runs nothing it finds, and changes nothing.
     Octoscode,
-    /// Puts the reviewed installation script in a file for the person to run. Installs nothing.
-    OctoscodeInstaller(Box<arcnix_core::software::octoscode_install::Installation>),
+    /// Puts a reviewed script in a file for the person to run. Changes nothing else.
+    OctoscodeInstaller(String),
     /// Runs `--version` of the programs that were found and shown.
     OctoscodeVersions(Box<arcnix_core::software::octoscode::Found>),
     /// Whether the account can work in this folder.
@@ -345,8 +345,8 @@ pub fn handle(
                 HostOs::Windows | HostOs::Unknown => Reply::OctoscodeUnsupported,
             }
         }
-        Action::OctoscodeInstaller(installation) => Reply::OctoscodeInstaller(
-            arcnix_core::software::octoscode_install::stage(session, &installation.script)?,
+        Action::OctoscodeInstaller(script) => Reply::OctoscodeInstaller(
+            arcnix_core::software::octoscode_install::stage(session, &script)?,
         ),
         Action::OctoscodeVersions(found) => Reply::Octoscode(Box::new(
             arcnix_core::software::octoscode::check(session, &found)?,

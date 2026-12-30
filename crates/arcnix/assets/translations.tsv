@@ -4886,7 +4886,7 @@ Octoscode 是带终端界面的编程助手。它在服务器上的项目文件�
 在 Octoscode 中单独设置，其密钥保存在此服务器上。不与 Copilot 共用服务商、密钥、批准或对话。	Set up in Octoscode, with a key of its own that stays on this server. Copilot's provider, key, approvals and conversations are not shared with it.
 发布者的 GitHub 发布版本，由此服务器下载。	The publisher's releases on GitHub, downloaded by this server.
 在 Arcnix 之外安装。Arcnix 可以打开它，但不会更新或移除它。	Installed outside Arcnix. Arcnix can open it, and does not update or remove it.
-安装命令已放入终端标签页，在其中按 Enter 键后才会运行。完成后，请选择“重新查找”。如果没有运行，可以删除它在主文件夹中留下的 ~/.arcnix-octoscode.* 文件。	The installation is in a terminal tab and runs once you press Enter there. When it is done, choose Look again. If you did not run it, you can delete the file ~/.arcnix-octoscode.* it left in the home folder.
+脚本已放入终端标签页，在其中按 Enter 键后才会运行。完成后，请选择“重新查找”。如果没有运行，可以删除它在主文件夹中留下的 ~/.arcnix-octoscode.* 文件。	The script is in a terminal tab and runs once you press Enter there. When it is done, choose Look again. If you did not run it, you can delete the file ~/.arcnix-octoscode.* it left in the home folder.
 此账号有一个安装仍在运行，或曾被中断。如果没有正在运行的安装，请先在服务器上移除文件夹 ~/.arcnix/user-apps/octoscode/lock，然后再安装。	An installation is still running for this account, or was cut off. If none is running, remove the folder ~/.arcnix/user-apps/octoscode/lock on the server before installing again.
 尚未检查	Not checked yet
 缺少 Octos	Octos is missing
@@ -4916,6 +4916,24 @@ Arcnix 提供版本 {version}。	Version {version} is available from Arcnix.
 请按照当初的安装方式更新此副本。	Update this copy the way it was installed.
 较新的版本需要更新的系统，例如 Ubuntu 24.04 或 Debian 13。	The newer version needs a newer system, such as Ubuntu 24.04 or Debian 13.
 较新的 Octoscode 需要更新的 Octos。请先更新 Octos。	The newer Octoscode needs a newer Octos. Update Octos first.
+选择“检查版本”，查看 Arcnix 是否提供更新。	Check versions to see whether Arcnix has an update.
+更改未完成	Change unfinished
+查看恢复脚本	Review recovery
+查看 Octoscode 更新	Review Octoscode update
+查看 Octos 更新	Review Octos update
+此操作会将 Arcnix 安装的 Octoscode {from} 更新到版本 {to}。软件包来自发布者在 GitHub 上的发布版本，并会与脚本中的 SHA-256 摘要核对。	This updates Octoscode {from}, which Arcnix installed, to version {to}. The package comes from the publisher's releases on GitHub and is checked against the SHA-256 digests in the script.
+此操作会将 Arcnix 安装的 Octos {from} 更新到版本 {to}。软件包来自发布者在 GitHub 上的发布版本，并会与脚本中的 SHA-256 摘要核对。	This updates Octos {from}, which Arcnix installed, to version {to}. The package comes from the publisher's releases on GitHub and is checked against the SHA-256 digests in the script.
+设置、密钥、对话和项目保持不变，也不会更改其他程序。被替换的内容会保留到更新完成；如果出现任何问题，会将其放回原处。	Settings, keys, conversations and projects stay as they are, and no other program is changed. What is replaced is kept until the update is done, and put back if anything goes wrong.
+请先在所有终端中关闭 Octoscode：如果它正在运行，脚本会停止。	Close Octoscode in every terminal first: the script stops while it runs.
+此账号中使用此 Octos 的所有程序都会改用新版本，包括 Arcnix 不知道的程序。请先结束 octos 进程：如果它正在运行，脚本会停止。	Every program of this account that uses this Octos gets the new version, also those Arcnix does not know. End the octos process first: the script stops while it runs.
+位于 {path} 的 Octoscode 不是由 Arcnix 安装的，它也使用此 Octos。	The Octoscode at {path} was not installed by Arcnix. It uses this Octos too.
+请先阅读脚本。Arcnix 会将其保存为主文件夹中的私有文件，并在新的终端标签页中输入一行命令。该命令会先检查文件是否仍为此脚本，然后运行它。在其中按 Enter 键启动脚本，然后在应用中心选择“重新查找”。	Read the script first. Arcnix saves it as a private file in the home folder and types a line into a new terminal tab. The line checks that the file is still this script, then runs it. Press Enter there to start it, then choose Look again in App Center.
+此账号中的程序与你选择此操作时不同。未做任何更改。请重新查看应用中心的 Octoscode 页面。	What this account has is not what it was when you chose this. Nothing was changed. Look at Octoscode's page in App Center again.
+将 Octoscode {from} 更新到版本 {to} 的操作仍在此账号中运行，或曾被中断。	The update of Octoscode {from} to version {to} is still running for this account, or was cut off.
+将 Octos {from} 更新到版本 {to} 的操作仍在此账号中运行，或曾被中断。	The update of Octos {from} to version {to} is still running for this account, or was cut off.
+更新已经完成。脚本只清理它留下的内容，不会更改其他内容。	It was done. The script clears what it left, and changes nothing else.
+脚本会撤销此操作。它只处理属于该操作的内容；如果其他人在此期间做了更改，则保留全部内容；如果该操作仍在运行，则会停止。	The script undoes it. It touches only what belongs to it, keeps everything if someone else changed something meanwhile, and stops if it is still running.
+对这些程序的更改正在此账号中运行，或曾被中断，而此版本的 Arcnix 无法识别它。请使用启动它的 Arcnix 版本来完成。在此之前，无法安装或更改任何内容。	A change of these programs is running for this account, or was cut off, and this version of Arcnix does not recognize it. Finish it with the version of Arcnix that started it. Until then nothing can be installed or changed.
 Arcnix 之外	Outside Arcnix
 安装范围	Installation scope
 安装给	Installed for

@@ -33,7 +33,9 @@ use semver::Version;
 use serde::Deserialize;
 
 use super::octoscode::{Backend, Found};
-use super::octoscode_install::{CHECK_FOLDER, FETCH, RECORD_SUM, Requirements, package, unpack};
+use super::octoscode_install::{
+    CHECK_FOLDER, FETCH, Installation, RECORD_SUM, Requirements, package, unpack,
+};
 use super::octoscode_records::{self as records, Component, Owner, Release};
 
 /// The only layout of a journal so far.
@@ -446,6 +448,78 @@ at=$step
 if [ "$at" = prepared ]; then echo "{untouched}"; fi
 "#;
 
+/// What the person asks to review.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Task {
+    /// Installing what is missing.
+    Install,
+    Update(Component),
+    /// Finishing a change that was cut off.
+    Recover,
+}
+
+/// What a task does for an account, as it was found: the script to read, and what it is about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Plan {
+    Install(Installation),
+    Update(Update),
+    Recover(Interrupted),
+}
+
+impl Plan {
+    pub fn script(&self) -> String {
+        match self {
+            Self::Install(installation) => installation.script.clone(),
+            Self::Update(update) => update.script(),
+            Self::Recover(interrupted) => interrupted.script(),
+        }
+    }
+
+    /// Whether there is nothing left to wait for after its script was put in a terminal. That says
+    /// nothing about what the script did.
+    pub fn settled(&self, found: &Found) -> bool {
+        match self {
+            Self::Install(_) => found.octoscode.is_some() && found.octos.is_some(),
+            Self::Update(update) => {
+                let program = found.program(update.from.component);
+                let release = program.and_then(|program| program.owner.release());
+                found.leftover.is_none() && release != Some(update.from)
+            }
+            Self::Recover(_) => found.leftover.is_none(),
+        }
+    }
+}
+
+impl Found {
+    /// What the task does here; `None` if there is nothing to do, or something is in the way.
+    pub fn plan(&self, task: Task) -> Option<Plan> {
+        match task {
+            Task::Install => self.installation().ok().map(Plan::Install),
+            Task::Update(component) => self.update(component).ok().map(Plan::Update),
+            Task::Recover => match self.leftover {
+                Some(Leftover::Known(interrupted)) => Some(Plan::Recover(interrupted)),
+                _ => None,
+            },
+        }
+    }
+
+    /// This search with what an earlier check showed, if it was about the same programs, and those
+    /// have the same records still. The files may have changed since: a script compares them again.
+    pub fn confirming(&self, check: &Self) -> Option<Self> {
+        let release = |found: &Self, component| found.program(component)?.owner.release();
+        Component::ALL
+            .into_iter()
+            .all(
+                |component| match check.program(component).map(|p| p.owner) {
+                    Some(Owner::Managed(known)) => release(self, component) == Some(known),
+                    _ => true,
+                },
+            )
+            .then(|| self.with_check(check))
+            .flatten()
+    }
+}
+
 impl Release {
     fn names(&self) -> Vec<&'static str> {
         self.files.iter().map(|(name, _)| *name).collect()
@@ -692,6 +766,65 @@ pub(super) mod tests {
         (octos.owner, octos.version) = (Owner::External, Some(Version::new(1, 0, 9)));
         assert_eq!(old.update(Octoscode), Err(Hold::OldOctos));
         assert_eq!(old.update(Octos), Err(Hold::External));
+    }
+
+    /// A review goes by the check before it. The search it starts with has to find the same.
+    #[test]
+    fn a_check_counts_while_the_same_is_found() {
+        use Component::{Octos, Octoscode};
+        let old = release(Octoscode, "0.3.0");
+        let checked = found(Owner::Managed(old), Owner::External);
+        let searched = |owner| {
+            let mut again = found(owner, Owner::External);
+            again.checked = false;
+            for program in [&mut again.octoscode, &mut again.octos] {
+                program.as_mut().unwrap().version = None;
+            }
+            again
+        };
+        let task = Task::Update(Octoscode);
+        let again = searched(Owner::Recorded(old));
+        assert_eq!(again.plan(task), None, "a search shows no versions");
+        let confirmed = again.confirming(&checked).unwrap();
+        assert_eq!(confirmed.plan(task), checked.plan(task));
+        assert!(checked.plan(task).is_some() && checked.plan(Task::Update(Octos)).is_none());
+
+        let newer = package(Octoscode, "x86_64").unwrap();
+        for owner in [Owner::External, Owner::Unrecognized, Owner::Recorded(newer)] {
+            assert_eq!(searched(owner).confirming(&checked), None, "{owner:?}");
+        }
+        let mut moved = again.clone();
+        moved.octos.as_mut().unwrap().path = "/usr/bin/octos".into();
+        assert_eq!(moved.confirming(&checked), None);
+        // What the search says of anything else is what counts.
+        let mut busy = again;
+        busy.unfinished = true;
+        assert_eq!(busy.confirming(&checked).unwrap().plan(task), None);
+    }
+
+    /// Nothing waits any more once what a script was for is not there any more, whatever did it.
+    #[test]
+    fn waiting_ends_with_what_is_found() {
+        let (from, to) = (
+            release(Component::Octoscode, "0.3.0"),
+            package(Component::Octoscode, "x86_64").unwrap(),
+        );
+        let update = Update { from, to };
+        let interrupted = Interrupted {
+            update,
+            step: Step::BackedUp,
+        };
+        let before = found(Owner::Recorded(from), Owner::External);
+        let after = found(Owner::Recorded(to), Owner::External);
+        let mut half = after.clone();
+        half.leftover = Some(Leftover::Known(interrupted));
+        let plan = Plan::Update(update);
+        assert!(!plan.settled(&before) && !plan.settled(&half) && plan.settled(&after));
+        let recovery = half.plan(Task::Recover).unwrap();
+        assert_eq!(recovery, Plan::Recover(interrupted));
+        assert!(!recovery.settled(&half) && recovery.settled(&before));
+        half.leftover = Some(Leftover::Unknown);
+        assert_eq!(half.plan(Task::Recover), None);
     }
 
     #[test]

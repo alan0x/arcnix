@@ -1,5 +1,17 @@
 # 0.1 Validation Log
 
+## Changing Octoscode, M3 (2026-12-29)
+
+Checked with automated tests on macOS ARM64, and against the disposable Ubuntu 24.04 ARM64 virtual machine:
+
+- **Whose it is.** Octoscode and Octos were tried with every mix of owners: Arcnix's, its record without a comparison, a difference, an unknown record, someone else's. An update is offered only for the one that is Arcnix's and matched. The same or a newer version, an older glibc and an Octos that is too old each say why there is none.
+- **Updating.** The script ran against made-up packages with real archives and digests, for one file and for several, with files that only one version has. Whatever is not as expected stops it, before the download and after it: a changed, missing or linked file, a file where a new one goes, another record, a linked folder, a program that runs. The person's own files are compared before and after each time.
+- **Cut off.** The update was ended with `kill -9` after each single file operation, for both programs, and the recovery after that as well, over and over. Each time the account ended up as it was before, or with the whole new version and its record. This found a draft of the journal that stayed behind; it is cleared now.
+- **At the same time.** While an update downloads, a second update and a recovery end at once and leave it alone. So does an installation, and an update while an installation runs.
+- **On the real server** (`octoscode_management_vm.rs`), with packages the publisher released earlier: Octoscode 0.3.0 to 0.3.1 beside someone else's Octos, and Octos 2.0.3-rc.13 to 2.0.3 beside someone else's Octoscode. Both were refused while the program ran, Octos also while `root` ran it; both were killed during the download and in the middle of moving files, found again as cut off, recovered, and then updated. Arcnix never installed these earlier packages, and knows them only in these tests.
+
+**No account has an update today:** the versions Arcnix installs are the newest it has, and the publisher's newest stable ones on this date. Not checked: a power loss, an NFS home folder, an x86-64 server, and the native window.
+
 ## Octoscode on the desktop, M2 (2026-12-29)
 
 Checked with automated tests on macOS ARM64, and against the disposable Ubuntu 24.04 ARM64 virtual machine:

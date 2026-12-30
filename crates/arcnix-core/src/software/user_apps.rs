@@ -4,6 +4,7 @@
 //! What was found and what can be done about it are two things. [`decide`] turns the one into the
 //! other, and it alone does: App Center, the terminal and every later entry point ask it.
 use super::octoscode::{Backend, Found};
+use super::octoscode_management::Leftover;
 
 /// A user application the catalog knows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,8 +32,8 @@ pub struct Facts<'a> {
     pub looking: bool,
     /// The last search failed. That says nothing about what is there.
     pub failed: bool,
-    /// An installation was put in a terminal. Whether it ran is not known.
-    pub installing: bool,
+    /// A script that changes what is installed was put in a terminal. Whether it ran is not known.
+    pub waiting: bool,
     /// A terminal can be opened.
     pub terminal: bool,
 }
@@ -45,6 +46,8 @@ pub enum Status {
     NotInstalled,
     /// Not there, and an installation of it is running or was cut off.
     Unfinished,
+    /// A change of it is running or was cut off. Whatever is there may be half of each version.
+    Interrupted,
     /// The application is there, and what it depends on is not.
     MissingDependency,
     OldDependency,
@@ -54,11 +57,15 @@ pub enum Status {
 }
 
 impl Status {
-    /// Whether the application itself is there.
+    /// Whether the application itself is there, or was before a change that did not end.
     pub fn installed(self) -> bool {
         matches!(
             self,
-            Self::MissingDependency | Self::OldDependency | Self::Unconfirmed | Self::Ready
+            Self::Interrupted
+                | Self::MissingDependency
+                | Self::OldDependency
+                | Self::Unconfirmed
+                | Self::Ready
         )
     }
 }
@@ -70,6 +77,8 @@ pub enum Action {
     Wait,
     Look,
     ReviewInstallation,
+    /// Finish a change that was cut off.
+    ReviewRecovery,
     /// Say what stands in the way: Arcnix can't change it.
     Explain,
     Open,
@@ -106,7 +115,18 @@ pub fn decide(facts: Facts<'_>) -> Decision {
             only(Status::NotChecked, Action::Look)
         };
     };
-    let install = if facts.installing || found.unfinished {
+    if let Some(leftover) = &found.leftover {
+        let action = match leftover {
+            _ if facts.waiting => Action::Look,
+            Leftover::Known(_) => Action::ReviewRecovery,
+            Leftover::Unknown => Action::Explain,
+        };
+        return Decision {
+            open_anyway: found.octoscode.is_some(),
+            ..only(Status::Interrupted, action)
+        };
+    }
+    let install = if facts.waiting || found.unfinished {
         // It may end any moment. A second one meanwhile would be refused.
         Action::Look
     } else if found.installation().is_ok() {
@@ -293,6 +313,48 @@ mod tests {
         assert!(!Status::Unfinished.installed());
     }
 
+    /// A change that did not end comes first, whatever is there. It is finished in App Center, and
+    /// nothing outside it offers the application meanwhile.
+    #[test]
+    fn a_change_that_did_not_end_comes_first() {
+        use crate::software::octoscode_management::{Interrupted, Step, Update};
+        use crate::software::octoscode_records::RELEASES;
+        let known = Leftover::Known(Interrupted {
+            update: Update {
+                from: &RELEASES[0],
+                to: &RELEASES[0],
+            },
+            step: Step::BackedUp,
+        });
+        for octoscode in [false, true] {
+            for (leftover, waiting, action) in [
+                (known, false, Action::ReviewRecovery),
+                (known, true, Action::Look),
+                (Leftover::Unknown, false, Action::Explain),
+            ] {
+                let found = Found {
+                    leftover: Some(leftover),
+                    unfinished: true,
+                    ..found(octoscode, Some(None), Some((2, 39)))
+                };
+                let decision = decide(Facts {
+                    found: Some(&found),
+                    terminal: true,
+                    waiting,
+                    ..Default::default()
+                });
+                let expected = Decision {
+                    status: Status::Interrupted,
+                    action,
+                    shortcut: false,
+                    open_anyway: octoscode,
+                };
+                assert_eq!(decision, expected);
+            }
+        }
+        assert!(Status::Interrupted.installed(), "listed, to finish it");
+    }
+
     #[test]
     fn a_search_that_failed_or_is_under_way_says_nothing_about_what_is_there() {
         let ready = found(true, Some(None), None);
@@ -333,7 +395,7 @@ mod tests {
         // Typed into a terminal is not installed, and is not offered a second time meanwhile.
         let typed = Facts {
             found: Some(&missing),
-            installing: true,
+            waiting: true,
             ..nothing
         };
         assert_eq!(state(typed), (Status::NotInstalled, Action::Look, false));

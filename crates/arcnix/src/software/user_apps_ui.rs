@@ -8,7 +8,7 @@ use std::cmp::Ordering;
 
 use arcnix_core::software::octoscode::{Found, Program};
 use arcnix_core::software::octoscode_install::{OCTOS_VERSION, OCTOSCODE_VERSION, Refusal};
-use arcnix_core::software::octoscode_management::Hold;
+use arcnix_core::software::octoscode_management::{Hold, Task};
 use arcnix_core::software::octoscode_records::{Component, Owner};
 use arcnix_core::software::user_apps::{Action, Decision, Status, UserApp};
 
@@ -31,12 +31,13 @@ const RECORDED: &str =
 const MANAGED: &str = "The installed files match the Arcnix installation record.";
 const MISMATCH: &str = "The installed files differ from the installation record. Arcnix will not manage this installation.";
 const UNRECOGNIZED: &str = "There is an installation record that this version of Arcnix does not recognize. Arcnix will not manage this installation.";
+const CHECK_FIRST: &str = "Check versions to see whether Arcnix has an update.";
 const SAME_VERSION: &str = "This is the version that Arcnix installs.";
 const UPDATE_OUTSIDE: &str = "Update this copy the way it was installed.";
 const UPDATE_GLIBC: &str =
     "The newer version needs a newer system, such as Ubuntu 24.04 or Debian 13.";
 const UPDATE_OCTOS_FIRST: &str = "The newer Octoscode needs a newer Octos. Update Octos first.";
-const WAITING: &str = "The installation is in a terminal tab and runs once you press Enter there. When it is done, choose Look again. If you did not run it, you can delete the file ~/.arcnix-octoscode.* it left in the home folder.";
+const WAITING: &str = "The script is in a terminal tab and runs once you press Enter there. When it is done, choose Look again. If you did not run it, you can delete the file ~/.arcnix-octoscode.* it left in the home folder.";
 
 /// Where an application is to start. Whoever opens it says so: it is never guessed later.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,9 +112,10 @@ pub(super) fn status(s: &State, app: UserApp) -> CardStatus {
         Status::NotChecked | Status::Failed => CardStatus::Unknown,
         Status::Checking => CardStatus::Checking,
         Status::NotInstalled => CardStatus::Missing,
-        Status::Unfinished | Status::MissingDependency | Status::OldDependency => {
-            CardStatus::Unavailable
-        }
+        Status::Unfinished
+        | Status::Interrupted
+        | Status::MissingDependency
+        | Status::OldDependency => CardStatus::Unavailable,
         Status::Unconfirmed | Status::Ready => CardStatus::Installed,
     }
 }
@@ -125,6 +127,7 @@ pub(super) fn status_label(s: &State, app: UserApp) -> &'static str {
         (Status::Failed, _) => "Status unavailable",
         (Status::NotInstalled, _) => "Not installed",
         (Status::Unfinished, _) => "Installation unfinished",
+        (Status::Interrupted, _) => "Change unfinished",
         (Status::MissingDependency, UserApp::Octoscode) => "Octos is missing",
         (Status::OldDependency, UserApp::Octoscode) => "Octos is too old",
         (Status::Unconfirmed | Status::Ready, _) => "Installed",
@@ -136,6 +139,7 @@ pub(super) fn action_label(action: Action) -> &'static str {
         Action::Wait => "Checking…",
         Action::Look => "Look again",
         Action::ReviewInstallation => "Review installation",
+        Action::ReviewRecovery => "Review recovery",
         Action::Explain => "Details",
         Action::Open => "Open in terminal",
     }
@@ -147,14 +151,17 @@ pub(super) fn can(s: &State, app: UserApp, action: Action) -> bool {
         Action::Wait => false,
         Action::Look => can_look(s, app),
         Action::Explain => true,
-        Action::ReviewInstallation | Action::Open => s.terminal_available(),
+        Action::ReviewInstallation | Action::ReviewRecovery | Action::Open => {
+            s.terminal_available()
+        }
     }
 }
 
 pub(super) fn run(ui: &Ui, app: UserApp, action: Action) {
     match (action, app) {
         (Action::Look, _) => look(ui, app),
-        (Action::ReviewInstallation, UserApp::Octoscode) => ui.review_octoscode_installation(),
+        (Action::ReviewInstallation, UserApp::Octoscode) => ui.review_octoscode(Task::Install),
+        (Action::ReviewRecovery, UserApp::Octoscode) => ui.review_octoscode(Task::Recover),
         (Action::Open, _) => ui.launch_user_app(app, Folder::Home),
         (Action::Wait | Action::Explain, _) => {}
     }
@@ -185,7 +192,10 @@ pub(super) fn source(s: &State, app: UserApp) -> &'static str {
 /// What the row in Installed says of it: what is wrong, or its version.
 pub(super) fn installed_note(s: &State, app: UserApp) -> String {
     let status = decision(s, app).status;
-    if matches!(status, Status::MissingDependency | Status::OldDependency) {
+    if matches!(
+        status,
+        Status::Interrupted | Status::MissingDependency | Status::OldDependency
+    ) {
         return status_label(s, app).to_owned();
     }
     match program(s, app).and_then(|program| program.version.as_ref()) {
@@ -236,6 +246,9 @@ fn scope(s: &State) -> Option<&'static str> {
 /// with this Arcnix: whether its publisher has a newer one is not asked, and not said.
 fn newer(found: &Found, component: Component) -> Vec<String> {
     let version = match found.compared(component) {
+        None if found.leftover.is_none() && found.update(component) == Err(Hold::Unverified) => {
+            return vec![CHECK_FIRST.into()];
+        }
         None => return Vec::new(),
         Some((_, Ordering::Equal)) => return vec![SAME_VERSION.into()],
         Some((version, Ordering::Less)) => {
@@ -308,6 +321,12 @@ fn requirements(s: &State) -> Vec<String> {
     ]
 }
 
+/// Whether an update of the program can be reviewed now.
+fn updates(s: &State, component: Component) -> bool {
+    let found = s.octoscode_discovery.found();
+    !s.octoscode_discovery.waiting() && found.is_some_and(|found| found.update(component).is_ok())
+}
+
 /// A line of the page: what it is about, and what there is to say, if anything.
 fn fact(
     state: Cage<State>,
@@ -350,6 +369,14 @@ fn octoscode_details(ui: Ui) -> impl Widget {
         })
     };
     let (check, again, stop, open) = (ui.clone(), ui.clone(), ui.clone(), ui.clone());
+    let update = move |component: Component, label: &'static str| {
+        let ui = ui.clone();
+        when(state.map(move |s| updates(s, component)), move || {
+            let ui = ui.clone();
+            btn(label, move || ui.review_octoscode(Task::Update(component)))
+                .enabled(state.map(|s| s.terminal_available()))
+        })
+    };
     col().class("user-app").fill((
         note("subtle", |s| {
             (s.octoscode_discovery.busy()).then(|| octoscode_ui::progress(s).to_owned())
@@ -364,19 +391,14 @@ fn octoscode_details(ui: Ui) -> impl Widget {
             found.octoscode.as_ref()?;
             octoscode_ui::problem(s).map(str::to_owned)
         }),
-        note("user-app-problem", |s| {
-            octoscode_ui::refusal(s).map(str::to_owned)
-        }),
+        note("user-app-problem", octoscode_ui::refusal),
         note("user-app-problem", |s| {
             // When it keeps an installation from being offered, that says it already.
-            let found = s.octoscode_discovery.found()?;
-            let said = octoscode_ui::refusal(s) == Some(octoscode_ui::UNFINISHED);
-            (found.unfinished && !said).then(|| octoscode_ui::UNFINISHED.to_owned())
+            let unfinished = octoscode_ui::unfinished(s);
+            (octoscode_ui::refusal(s) != unfinished).then_some(unfinished)?
         }),
         note("hint", |s| {
-            s.octoscode_discovery
-                .installing()
-                .then(|| WAITING.to_owned())
+            s.octoscode_discovery.waiting().then(|| WAITING.to_owned())
         }),
         col().class("user-app-facts").fill((
             fact(state, "Account", |s| vec![octoscode_ui::account(s)]),
@@ -410,6 +432,8 @@ fn octoscode_details(ui: Ui) -> impl Widget {
                         .enabled(state.map(|s| s.octoscode_discovery.can_check()))
                 },
             ),
+            update(Component::Octoscode, "Review Octoscode update"),
+            update(Component::Octos, "Review Octos update"),
             when(state.map(|s| decision(s, APP).open_anyway), move || {
                 let open = open.clone();
                 btn("Open in terminal", move || {
@@ -417,13 +441,10 @@ fn octoscode_details(ui: Ui) -> impl Widget {
                 })
                 .enabled(state.map(|s| can(s, APP, Action::Open)))
             }),
-            when(
-                state.map(|s| s.octoscode_discovery.installing()),
-                move || {
-                    let stop = stop.clone();
-                    btn("Stop waiting", move || stop.forget_octoscode_installation())
-                },
-            ),
+            when(state.map(|s| s.octoscode_discovery.waiting()), move || {
+                let stop = stop.clone();
+                btn("Stop waiting", move || stop.forget_octoscode_script())
+            }),
         )),
         when(state.map(|s| s.octoscode_discovery.unchecked()), || {
             text()
@@ -604,7 +625,8 @@ pub(crate) mod tests {
         let show = |found: Found| state.revise(|s| s.octoscode_discovery.answer_for_test(found));
 
         show(found(false, false));
-        state.revise(|s| s.octoscode_discovery.wait_for_test());
+        let plan = found(false, false).plan(Task::Install).unwrap();
+        state.revise(|s| s.octoscode_discovery.wait_for_test(plan));
         assert_eq!(count(WAITING), 1);
         assert!(bench.offers("Stop waiting"));
         state.with(|s| {
@@ -670,12 +692,98 @@ pub(crate) mod tests {
         assert_eq!(says(owner, Some("0.3.1"), "2.0.3"), [SAME_VERSION]);
         let newer = "It is newer than version 0.3.1, which Arcnix installs.";
         assert_eq!(says(Owner::External, Some("0.4.0"), "2.0.3"), [newer]);
-        assert!(says(owner, None, "2.0.3").is_empty(), "nothing is guessed");
+        assert_eq!(says(owner, None, "2.0.3"), [CHECK_FIRST]);
+        assert_eq!(
+            says(Owner::Recorded(ours), Some("0.3.0"), "2.0.3"),
+            [&*available]
+        );
+        assert!(says(Owner::External, None, "2.0.3").is_empty());
+    }
+
+    /// Each of the two has its own update, offered only for what Arcnix installed, and not while
+    /// another script waits in a terminal. A change that did not end is finished first.
+    #[test]
+    fn an_update_is_offered_for_each_program_by_itself() {
+        use arcnix_core::software::octoscode_management::{Interrupted, Leftover, Step, Update};
+
+        use crate::automation::copilot_panel::tests::Bench;
+        let bench = Bench::new();
+        bench.mount(details(bench.ui.clone(), APP));
+        let state = bench.ui.state;
+        let show = |found: Found| state.revise(|s| s.octoscode_discovery.answer_for_test(found));
+        let (octoscode, octos) = (
+            old_release(Component::Octoscode, "0.3.0"),
+            old_release(Component::Octos, "2.0.2"),
+        );
+        let checked = |first: Owner, second: Owner| {
+            let mut found = found(true, true);
+            found.checked = true;
+            for (program, owner) in [(&mut found.octoscode, first), (&mut found.octos, second)] {
+                let program = program.as_mut().unwrap();
+                program.version = owner.release().map(|r| r.version.parse().unwrap());
+                program.owner = owner;
+            }
+            found
+        };
+        let offers =
+            || ["Review Octoscode update", "Review Octos update"].map(|label| bench.offers(label));
+        let (ours, server) = (Owner::Managed(octoscode), Owner::Managed(octos));
+        for (first, second, expected) in [
+            (ours, server, [true, true]),
+            (ours, Owner::External, [true, false]),
+            (Owner::External, server, [false, true]),
+            (Owner::Recorded(octoscode), Owner::Mismatch, [false, false]),
+            (Owner::External, Owner::Unrecognized, [false, false]),
+        ] {
+            show(checked(first, second));
+            assert_eq!(offers(), expected, "{first:?} {second:?}");
+            state.with(|s| assert_eq!(decision(s, APP).action, Action::Open));
+        }
+        show(checked(ours, server));
+        let update = state.with(|s| {
+            let found = s.octoscode_discovery.found().unwrap();
+            found.plan(Task::Update(Component::Octos)).unwrap()
+        });
+        state.revise(|s| s.octoscode_discovery.wait_for_test(update));
+        assert_eq!(offers(), [false, false]);
+        assert!(bench.texts().iter().any(|text| text == WAITING));
+        bench.press("Stop waiting");
+        assert_eq!(offers(), [true, true]);
+
+        let interrupted = Interrupted {
+            update: Update {
+                from: octos,
+                to: &RELEASES[2],
+            },
+            step: Step::InPlace,
+        };
+        for (leftover, action) in [
+            (Leftover::Known(interrupted), Action::ReviewRecovery),
+            (Leftover::Unknown, Action::Explain),
+        ] {
+            show(Found {
+                leftover: Some(leftover),
+                unfinished: true,
+                ..checked(ours, server)
+            });
+            assert_eq!(offers(), [false, false]);
+            let said = state.with(|s| octoscode_ui::unfinished(s).unwrap());
+            let times = bench.texts().iter().filter(|text| **text == said).count();
+            assert_eq!(times, 1, "{:?}", bench.texts());
+            assert!(!said.contains("lock"), "nothing to remove by hand: {said}");
+            state.with(|s| {
+                assert_eq!(decision(s, APP).action, action);
+                assert_eq!(status_label(s, APP), "Change unfinished");
+                assert_eq!(installed_note(s, APP), "Change unfinished");
+                assert!(!shortcut(s, APP) && can(s, APP, action));
+            });
+        }
     }
 
     #[test]
     fn every_line_is_translated() {
         let lines = [
+            CHECK_FIRST,
             SAME_VERSION,
             UPDATE_OUTSIDE,
             UPDATE_GLIBC,
@@ -696,6 +804,10 @@ pub(crate) mod tests {
             AVAILABLE_TO,
             WAITING,
             "Installation unfinished",
+            "Change unfinished",
+            "Review recovery",
+            "Review Octoscode update",
+            "Review Octos update",
             "Outside Arcnix",
             "Installation scope",
             "Availability",
