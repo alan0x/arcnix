@@ -17,6 +17,9 @@
 //!   that is running from one that was cut off. Nothing is ever told from the time that passed.
 //! - The record, every file and the running programs are looked at before anything is downloaded,
 //!   and again right before anything is changed. If one is not as expected, nothing is changed.
+//! - Every folder on the way to the records and to the programs has to be a plain one of this
+//!   account, each time something is looked at or moved. Behind a link, the same path is of other
+//!   files, even if they are the same byte for byte.
 //! - Each file gets a second name in `change/old` first. It is then moved away, looked at, and the
 //!   new one linked in its place. Nothing is written over, whatever appears there meanwhile.
 //! - `transaction.json` says how far it came ([`Step`]), before it goes on. The new record comes
@@ -37,9 +40,7 @@ use semver::Version;
 use serde::Deserialize;
 
 use super::octoscode::{Backend, Found};
-use super::octoscode_install::{
-    CHECK_FOLDER, FETCH, Installation, RECORD_SUM, Requirements, package, unpack,
-};
+use super::octoscode_install::{FETCH, Installation, RECORD_SUM, Requirements, package, unpack};
 use super::octoscode_records::{self as records, Component, Owner, Release};
 
 /// The only layout of a journal so far.
@@ -70,6 +71,8 @@ pub enum Hold {
     Unverified,
     /// It is not what the record says.
     Mismatch,
+    /// The way to it leads through a link, or a folder that others can change.
+    Elsewhere,
     /// Its record is one this version of Arcnix does not know.
     Unrecognized,
     /// It is the version Arcnix installs.
@@ -183,6 +186,7 @@ impl Found {
             Owner::External => return Err(Hold::External),
             Owner::Recorded(_) => return Err(Hold::Unverified),
             Owner::Mismatch => return Err(Hold::Mismatch),
+            Owner::Elsewhere => return Err(Hold::Elsewhere),
             Owner::Unrecognized => return Err(Hold::Unrecognized),
             Owner::Managed(release) => release,
         };
@@ -257,7 +261,30 @@ new_files() {
     cat <<'END'
 {new_files}END
 }
-{check_folder}{record_sum}# Whether $1 is this account's record of the version that was installed.
+# What is wrong with the folders on the way to the records and to the programs, if anything: each has
+# to be there, a plain folder of this account, and not open to everyone. Through a link, the same
+# path would be of other files.
+folders_fault() {
+    for folder in {folders}; do
+        if [ -L "$HOME/$folder" ]; then
+            echo "$HOME/$folder is a link"
+        elif [ ! -d "$HOME/$folder" ]; then
+            echo "$HOME/$folder is gone"
+        elif [ ! -O "$HOME/$folder" ]; then
+            echo "$HOME/$folder belongs to another account"
+        elif [ -n "$(find "$HOME/$folder" -prune -perm -0002)" ]; then
+            echo "everyone can change $HOME/$folder"
+        else
+            continue
+        fi
+        return
+    done
+}
+check_folders() {
+    fault=$(folders_fault)
+    [ -z "$fault" ] || fail "$fault. It has to be a plain folder of this account"
+}
+{record_sum}# Whether $1 is this account's record of the version that was installed.
 is_record() { [ "$(record_sum "$1")" = {record} ]; }
 # Whether the file $2 in the folder $1 is the one that was installed.
 is_old() {
@@ -286,7 +313,7 @@ check_idle() {
 }
 # Takes the kernel's lock on the folder of the records. It ends with this script and all it started.
 take_lock() {
-{folders}    [ -d "$store" ] || fail "$store is gone"
+    check_folders
     command -v flock >/dev/null || fail "flock is needed"
     exec 9<"$store"
     flock -n 9 || case $? in
@@ -328,6 +355,7 @@ finish() {
 # Puts back what is missing, takes away what this change put there, and says whether everything is
 # as it was then. It can be repeated.
 undo() {
+    [ -z "$(folders_fault)" ] || return 1
     for name in $new; do
         if [ "$app/$name" -ef "$change/new/$name" ]; then rm -f "${app:?}/${name:?}"; fi
     done
@@ -348,6 +376,8 @@ undo() {
 }
 tell_differences() {
     echo "Not everything could be put back. This is not as it was:"
+    fault=$(folders_fault)
+    if [ -n "$fault" ]; then echo "  $fault"; fi
     is_record "$record" || echo "  $record"
     for name in $old; do
         is_old "$app" "$name" || echo "  $app/$name"
@@ -384,7 +414,8 @@ locked=yes
 {fetch}# Whether everything is what you read about, and at rest. Asked first of all, and again right
 # before the change.
 check() {
-{folders}    is_record "$record" || fail "$record is not the record of {from}"
+    check_folders
+    is_record "$record" || fail "$record is not the record of {from}"
     for name in $old; do
         is_old "$app" "$name" || fail "$app/$name is not the file that Arcnix installed. It is unchanged"
     done
@@ -430,6 +461,7 @@ note backed-up || fail "$journal cannot be written"
 
 # Moves $1 to $2, if it is still the file $3.
 take_out() {
+    check_folders
     [ "$1" -ef "$3" ] || fail "$1 was changed meanwhile"
     mv -T "$1" "$2" || fail "$1 cannot be moved"
     if [ ! "$2" -ef "$3" ]; then
@@ -454,6 +486,7 @@ free=$(df -Pk "$HOME" | awk 'NR == 2 { print $4 }')
 
 /// Puts the new files where the old ones were.
 const PLACE: &str = r#"for name in $new; do
+    check_folders
     ln -T "$change/new/$name" "$app/$name" || fail "$app/$name cannot be put in place"
 done
 new_files | (cd "$app" && sha256sum -c - >/dev/null) || fail "the new files were changed meanwhile"
@@ -615,10 +648,7 @@ impl Change {
             .copied()
             .collect();
         let needs = from.component.requirements();
-        let folders: String = records::folders()
-            .iter()
-            .map(|folder| format!("    check_folder {folder}\n"))
-            .collect();
+        let folders = [records::folders(), from.component.folders()].concat();
         let unpacked = to.map(|to| {
             format!(
                 "{}\ncat >\"$change/record.json\" <<END\n{}END\n",
@@ -634,10 +664,9 @@ impl Change {
             ("{download}", update(DOWNLOAD)),
             ("{place}", update(PLACE)),
             ("{place_record}", update(PLACE_RECORD)),
-            ("{check_folder}", CHECK_FOLDER),
             ("{record_sum}", RECORD_SUM),
             ("{unpack}", &unpacked.unwrap_or_default()),
-            ("{folders}", &folders),
+            ("{folders}", &folders.join(" ")),
             ("{store}", records::FOLDER),
             ("{folder}", from.component.folder()),
             ("{name}", from.component.name()),
@@ -773,6 +802,7 @@ pub(super) mod tests {
         for (other, why) in [
             (Owner::External, Hold::External),
             (Owner::Mismatch, Hold::Mismatch),
+            (Owner::Elsewhere, Hold::Elsewhere),
             (Owner::Unrecognized, Hold::Unrecognized),
         ] {
             let mixed = found(ours, other);
@@ -953,6 +983,7 @@ pub(super) mod tests {
             (Owner::External, Hold::External),
             (Owner::Recorded(ours), Hold::Unverified),
             (Owner::Mismatch, Hold::Mismatch),
+            (Owner::Elsewhere, Hold::Elsewhere),
             (Owner::Unrecognized, Hold::Unrecognized),
         ] {
             let found = found(owner, Owner::Managed(server));
@@ -1290,6 +1321,20 @@ pub(super) mod tests {
                 && record.is_ok_and(|text| text.contains("\"9.1.0\""))
                 && self.tree() == self.updated(before)
         }
+    }
+
+    #[cfg(unix)]
+    fn review_pause(bench: &Bench, change: Change, step: &str) {
+        bench.tools(&format!(
+            r#"if grep -q '"step": "{step}"' "$HOME/{}/transaction.json" 2>/dev/null; then
+    kill -9 "$(cat "$BENCH/pid")"
+fi"#,
+            records::FOLDER
+        ));
+        let (status, said) = bench.run(&change.script());
+        assert_eq!(status, None, "fixture did not pause: {said}");
+        bench.tools("");
+        assert!(bench.read(&bench.store("transaction.json")).contains(step));
     }
 
     fn recovery(change: Change) -> String {
@@ -1803,6 +1848,107 @@ pub(super) mod tests {
         let kept = bench.store("change/old/octoscode");
         assert!(bench.read(&kept).contains("9.0.0"), "{said}");
         assert!(bench.there(&bench.record()) && said.contains("is not as it was"));
+    }
+
+    // The cases named m3_review_* come from the independent review of this module.
+    #[cfg(unix)]
+    #[test]
+    fn m3_review_removal_stops_if_bin_is_now_a_link() {
+        let b = Bench::new(Component::Octoscode);
+        let script = b.removal().script();
+        // This account has moved its bin folder and now uses a link to a shared tools folder.
+        let bin = b.home.join(".local/bin");
+        let shared = b.home.join("shared-tools");
+        std::fs::rename(&bin, b.home.join("saved-bin")).unwrap();
+        std::fs::create_dir(&shared).unwrap();
+        std::fs::copy(b.home.join("saved-bin/octoscode"), shared.join("octoscode")).unwrap();
+        std::os::unix::fs::symlink(&shared, &bin).unwrap();
+        let before = b.tree();
+        let (code, said) = b.run(&script);
+        assert!(
+            shared.join("octoscode").exists(),
+            "other copy removed: {said}"
+        );
+        assert_ne!(code, Some(0));
+        assert_eq!(before, b.tree());
+    }
+
+    /// So whichever folder on the way is a link, whichever change it is and whenever that comes up:
+    /// first of all, right before the change, or before a recovery.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_leads_elsewhere_stops_every_change() {
+        let cases = [
+            (Component::Octoscode, ".local"),
+            (Component::Octoscode, ".local/bin"),
+            (Component::Octos, ".octos"),
+            (Component::Octos, ".octos/bin"),
+            (Component::Octos, ".arcnix/user-apps"),
+        ];
+        // The files are copied, the same byte for byte, to where the link leads.
+        let moved = |folder: &str| {
+            format!(
+                "PATH=/usr/bin:/bin; mv \"$HOME/{folder}\" \"$HOME/saved\"; cp -R \"$HOME/saved\" \"$HOME/shared\"; ln -s \"$HOME/shared\" \"$HOME/{folder}\""
+            )
+        };
+        let shared = |bench: &Bench| -> Tree {
+            let mut tree = bench.tree();
+            tree.retain(|path, _| path.starts_with("./shared") || path.starts_with("./saved"));
+            tree
+        };
+        std::thread::scope(|scope| {
+            for (component, folder) in cases {
+                scope.spawn(move || {
+                    for removal in [false, true] {
+                        if removal && component == Component::Octos {
+                            continue;
+                        }
+                        let change = |bench: &Bench| {
+                            if removal {
+                                bench.removal()
+                            } else {
+                                Change::Update(bench.update)
+                            }
+                        };
+                        let bench = Bench::new(component);
+                        bench.shell(&moved(folder));
+                        let before = bench.tree();
+                        let (code, said) = bench.run(&change(&bench).script());
+                        assert!(code == Some(1) && said.contains(" is a link"), "{said}");
+                        assert_eq!(bench.tree(), before, "{folder}");
+
+                        // Right before the first file is moved away.
+                        let bench = Bench::new(component);
+                        bench.tools(&format!(
+                            "case \"$*\" in *' '*/change/old.json) ({});; esac",
+                            moved(folder)
+                        ));
+                        let (code, said) = bench.run(&change(&bench).script());
+                        assert!(code == Some(1) && said.contains(" is a link"), "{said}");
+                        let both = shared(&bench);
+                        for (name, _) in bench.update.from.files {
+                            let kept = both.keys().filter(|path| {
+                                path.ends_with(&format!("/{name}")) && !path.contains("/change/")
+                            });
+                            let inside = component.folder().starts_with(folder);
+                            assert!(!inside || kept.count() == 2, "{folder} {name}: {both:?}");
+                        }
+
+                        // After a change was cut off.
+                        for step in ["backed-up", "in-place", "committed"] {
+                            let bench = Bench::new(component);
+                            let change = change(&bench);
+                            review_pause(&bench, change, step);
+                            bench.shell(&moved(folder));
+                            let before = bench.tree();
+                            let (code, said) = bench.recover(change);
+                            assert!(code == Some(1) && said.contains(" is a link"), "{said}");
+                            assert_eq!(bench.tree(), before, "{folder} {step}");
+                        }
+                    }
+                });
+            }
+        });
     }
 
     /// Two windows: the second one finds the first one running, whichever it is, and leaves it be.

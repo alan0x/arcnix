@@ -104,12 +104,22 @@ printf 'ARCNIX_OCTOSCODE_END\n'
 "#;
 
 /// Reads the SHA-256 digests of the files it is given, in the home folder. Runs none of them. A
-/// file that is there and cannot be read is told apart from one that is gone or no file.
+/// file that is there and cannot be read is told apart from one that is gone or no file, and one
+/// that is reached through anything but plain folders of this account is not read at all.
 const DIGESTS: &str = r#"
 LC_ALL=C; export LC_ALL
+plain() {
+    folder=$1
+    while [ "$folder" != "${folder%/*}" ]; do
+        folder=${folder%/*}
+        if [ -L "$HOME/$folder" ] || [ ! -O "$HOME/$folder" ]; then return 1; fi
+        [ -z "$(find "$HOME/$folder" -prune -perm -0002)" ] || return 1
+    done
+}
 printf 'ARCNIX_OCTOSCODE_V1\n'
 for file do
     sum=
+    if [ -e "$HOME/$file" ] && ! plain "$file"; then printf 'elsewhere\t%s\n' "$file"; continue; fi
     if [ -f "$HOME/$file" ] && [ ! -L "$HOME/$file" ]; then
         sum=$(sha256sum <"$HOME/$file") || { printf 'unread\t%s\n' "$file"; continue; }
     fi
@@ -376,14 +386,21 @@ fn compare(found: &mut Found, output: &str) -> Result<()> {
             .filter_map(|(name, value)| (name == wanted).then_some(value))
             .collect())
     };
-    let (files, unread) = (named("file")?, named("unread")?);
+    let (files, unread, elsewhere) = (named("file")?, named("unread")?, named("elsewhere")?);
     for program in [&mut found.octoscode, &mut found.octos] {
         if let Some(program) = program
             && let Some(release) = program.owner.release()
         {
             let folder = release.component.folder();
-            let mut names = release.files.iter().map(|(file, _)| file);
-            if names.any(|file| unread.contains(&*format!("{folder}/{file}"))) {
+            let any = |said: &std::collections::HashSet<&str>| {
+                let mut names = release.files.iter().map(|(file, _)| file);
+                names.any(|file| said.contains(&*format!("{folder}/{file}")))
+            };
+            if any(&elsewhere) {
+                program.owner = Owner::Elsewhere;
+                continue;
+            }
+            if any(&unread) {
                 continue;
             }
             let same = release
@@ -636,6 +653,36 @@ mod tests {
         compare(&mut found, &said).unwrap();
         assert_eq!(found.octoscode.as_ref().unwrap().owner, Owner::Mismatch);
         assert_eq!(found.octos.as_ref().unwrap().owner, Owner::Mismatch);
+
+        // The same files behind a link, or where others can put theirs, are not looked at.
+        let shell = |command: &str| {
+            let mut sh = std::process::Command::new("/bin/sh");
+            let sh = sh.args(["-c", command]).env("HOME", home.path());
+            assert!(sh.status().unwrap().success());
+        };
+        for (away, back) in [
+            (
+                "mv \"$HOME/.local\" \"$HOME/l\"; ln -s l \"$HOME/.local\"",
+                "rm \"$HOME/.local\"; mv \"$HOME/l\" \"$HOME/.local\"",
+            ),
+            (
+                "mv \"$HOME/.local/bin\" \"$HOME/b\"; ln -s ../b \"$HOME/.local/bin\"",
+                "rm \"$HOME/.local/bin\"; mv \"$HOME/b\" \"$HOME/.local/bin\"",
+            ),
+            (
+                "chmod 777 \"$HOME/.local/bin\"",
+                "chmod 755 \"$HOME/.local/bin\"",
+            ),
+        ] {
+            shell(away);
+            let said = run();
+            assert!(said.contains(&format!("elsewhere\t{program}\n")), "{said}");
+            assert!(said.contains(&format!("file\t{abc} {first}\n")), "{said}");
+            found.octoscode = owned(Owner::Recorded(octoscode));
+            compare(&mut found, &said).unwrap();
+            assert_eq!(found.octoscode.as_ref().unwrap().owner, Owner::Elsewhere);
+            shell(back);
+        }
 
         // A digest that can't be made says nothing about the file.
         let tool = tools.join("sha256sum");

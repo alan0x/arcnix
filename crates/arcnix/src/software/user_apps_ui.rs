@@ -30,6 +30,7 @@ const RECORDED: &str =
     "An Arcnix installation record was found. The installed files have not been verified yet.";
 const MANAGED: &str = "The installed files match the Arcnix installation record.";
 const MISMATCH: &str = "The installed files differ from the installation record. Arcnix will not manage this installation.";
+const ELSEWHERE: &str = "A folder on the way to the installed files is a link, or other accounts can change it. Arcnix will not manage this installation.";
 const UNRECOGNIZED: &str = "There is an installation record that this version of Arcnix does not recognize. Arcnix will not manage this installation.";
 const CHECK_FIRST: &str = "Check versions to see whether Arcnix has an update.";
 const CHECK_OCTOSCODE: &str = "Check versions to see whether Arcnix can update or remove it.";
@@ -213,6 +214,7 @@ fn owner(program: &Program) -> &'static str {
         Owner::Recorded(_) => RECORDED,
         Owner::Managed(_) => MANAGED,
         Owner::Mismatch => MISMATCH,
+        Owner::Elsewhere => ELSEWHERE,
         Owner::Unrecognized => UNRECOGNIZED,
     }
 }
@@ -229,7 +231,7 @@ fn available_to(s: &State) -> Option<&'static str> {
     match program(s, UserApp::Octoscode)?.owner {
         Owner::Recorded(_) | Owner::Managed(_) => None,
         Owner::External => Some(AVAILABLE_OUTSIDE),
-        Owner::Mismatch | Owner::Unrecognized => Some(AVAILABLE_TO),
+        Owner::Mismatch | Owner::Elsewhere | Owner::Unrecognized => Some(AVAILABLE_TO),
     }
 }
 /// For whom Arcnix would install what is missing, where it has something to install.
@@ -616,6 +618,7 @@ pub(crate) mod tests {
                 (None, Some(FOR_ACCOUNT), None, "This account"),
             ),
             (Owner::Mismatch, (None, None, Some(AVAILABLE_TO), outside)),
+            (Owner::Elsewhere, (None, None, Some(AVAILABLE_TO), outside)),
             (
                 Owner::Unrecognized,
                 (None, None, Some(AVAILABLE_TO), outside),
@@ -845,6 +848,7 @@ pub(crate) mod tests {
             RECORDED,
             MANAGED,
             MISMATCH,
+            ELSEWHERE,
             UNRECOGNIZED,
             FOR_ACCOUNT,
             AVAILABLE_OUTSIDE,

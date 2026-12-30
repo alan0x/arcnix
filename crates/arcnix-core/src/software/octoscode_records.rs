@@ -40,6 +40,11 @@ impl Component {
         }
     }
 
+    /// [`Self::folder`] and the folders it is in, the outermost first.
+    pub(super) fn folders(self) -> Vec<&'static str> {
+        with_parents(self.folder())
+    }
+
     /// Its program, in the home folder.
     pub fn program(self) -> String {
         format!("{}/{}", self.folder(), self.name())
@@ -48,8 +53,12 @@ impl Component {
 
 /// [`FOLDER`] and the folders it is in, the outermost first.
 pub(super) fn folders() -> Vec<&'static str> {
-    let parents = FOLDER.match_indices('/').map(|(end, _)| &FOLDER[..end]);
-    parents.chain([FOLDER]).collect()
+    with_parents(FOLDER)
+}
+
+fn with_parents(folder: &'static str) -> Vec<&'static str> {
+    let parents = folder.match_indices('/').map(|(end, _)| &folder[..end]);
+    parents.chain([folder]).collect()
 }
 
 /// One installed file: its name in [`Component::folder`], and its SHA-256 digest.
@@ -226,6 +235,9 @@ pub enum Owner {
     Managed(&'static Release),
     /// Arcnix's record is for this program, and its files are not the ones in it.
     Mismatch,
+    /// Arcnix's record is for this program, and a folder on the way to it is a link, another
+    /// account's or open to everyone. What is there now may be another copy.
+    Elsewhere,
     /// There is a record for this place that this version of Arcnix does not know.
     Unrecognized,
 }
@@ -235,7 +247,7 @@ impl Owner {
     pub fn release(self) -> Option<&'static Release> {
         match self {
             Self::Recorded(release) | Self::Managed(release) => Some(release),
-            Self::External | Self::Mismatch | Self::Unrecognized => None,
+            Self::External | Self::Mismatch | Self::Elsewhere | Self::Unrecognized => None,
         }
     }
 }

@@ -122,7 +122,7 @@ fetch() {
     echo "$2  $3" | sha256sum -c - || fail "the download is not the expected file"
 }
 "#;
-pub(super) const CHECK_FOLDER: &str = r#"# Whether the folder $1 for the records is a plain one of this account, and not open to everyone.
+const CHECK_FOLDER: &str = r#"# Whether the folder $1 for the records is a plain one of this account, and not open to everyone.
 check_folder() {
     if [ -L "$HOME/$1" ]; then fail "$HOME/$1 is a link"; fi
     if [ -d "$HOME/$1" ]; then
