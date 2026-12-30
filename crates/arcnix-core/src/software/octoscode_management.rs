@@ -30,9 +30,12 @@
 //! - `transaction.json` says how far it came ([`Step`]), before it goes on. The new record comes
 //!   last. Until the last step is written, a change that ends in any way is undone; after it, it is
 //!   done, and only its own files are cleared.
-//! - Undoing puts back only what is missing, and takes away only what this change put there. If
-//!   that does not bring back all of it, because someone else changed something, everything stays
-//!   and the person is told what differs. It can be repeated, and be cut off itself.
+//! - Undoing puts back only what is missing, and takes away only what this change put there. For
+//!   each file, everything there is of it is compared first, and if anything differs that file is
+//!   left as it is. A recovery, which comes later and knows less, compares everything there is and
+//!   changes nothing at all if anything differs. It can be repeated, and be cut off itself.
+//! - The copies and the journal go only once the account was seen to be as it was before, or as the
+//!   whole change leaves it. Otherwise all of it stays, and the person is told what differs.
 //! - What the server's files say never becomes part of a script: the journal of a change counts
 //!   only if it is, word for word, one that this version of Arcnix writes.
 //!
@@ -253,7 +256,7 @@ change="$store/change"
 old='{old}'
 new='{new}'
 # How far this came, as the journal says it. Nothing was begun while it is empty.
-at='' draft='' locked=''
+at='' draft='' locked='' careful=''
 fail() { echo "{failed}: $*" >&2; exit 1; }
 nothing() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
 
@@ -359,41 +362,165 @@ finish() {
         if [ "$draft" -ef "$journal" ]; then at=prepared; fi
         rm -f "$draft"
     fi
+    # What is said if all is as it should be, and before the list of what is not.
+    well='' faults=''
+    stuck="Not everything could be put back. This is not as it was:"
     case $at in
         '') if [ -n "$locked" ]; then rmdir "${store:?}/lock"; fi ;;
-        prepared) clean || status=1 ;;
+        prepared)
+            well="{untouched}"
+            stuck="Nothing was changed by this, but what it has copies of is not there any more. They are kept:"
+            faults=$(faults_unchanged)
+            ;;
         committed)
-            echo "{finished}"
-            clean || status=1
+            well="{finished}"
+            stuck="This was done, but it is not all there as this left it. Nothing was cleared:"
+            faults=$(faults_done)
             ;;
         *)
-            if undo; then
-                clean || status=1
-                echo "{undone}"
-            else
-                tell_differences
-                status=1
+            well="{undone}"
+            if [ -n "$careful" ]; then faults=$(faults_to_undo); fi
+            if [ -z "$faults" ]; then
+                undo
+                faults=$(faults_undone)
             fi
             ;;
     esac
+    if [ -n "$faults" ]; then
+        status=1
+        echo "$stuck"
+        echo "$faults" | sort -u | sed 's/^/  /'
+        echo "What this keeps is in $change, with what was there before in $change/old. Move files above that are yours elsewhere, then choose Look again in Arcnix and review the recovery."
+        echo "To keep everything as it is now instead, remove $change, $journal and $store/lock."
+    elif [ -n "$at" ]; then
+        if [ -n "$well" ]; then echo "$well"; fi
+        clean || status=1
+    fi
     exit "$status"
 }
-# Puts back what is missing, takes away what this change put there, and says whether everything is
-# as it was then. It can be repeated.
-undo() {
-    [ -z "$(folders_fault)" ] || return 1
-    for name in $new; do
-        if [ "$app/$name" -ef "$change/new/$name" ]; then
-            take "$app/$name" "$change/gone/$name" "$change/new/$name" is_new "$name" || return 1
-        fi
+# Each faults_* tells what is not as it should be, one in a line, and changes nothing.
+tell() { if nothing "$1"; then echo "$1 (it is not there)"; else echo "$1"; fi; }
+# Of what this keeps of the file $name: each has to be whole, whichever are there.
+faults_kept() {
+    for kept in seen old out; do
+        path="$change/$kept/$name"
+        nothing "$path" || is_old "$path" "$name" || tell "$path"
     done
-    for name in $old; do put_back "$app/$name" "/$name" is_old "$name" || return 1; done
-    if [ "$record" -ef "$change/record.json" ]; then
-        take "$record" "$change/gone.json" "$change/record.json" is_new_record '' || return 1
+    for kept in new gone; do
+        path="$change/$kept/$name"
+        nothing "$path" || is_new "$path" "$name" || tell "$path"
+    done
+}
+faults_kept_records() {
+    for kept in seen old out; do
+        path="$change/$kept.json"
+        nothing "$path" || is_record "$path" || tell "$path"
+    done
+    for kept in record gone; do
+        path="$change/$kept.json"
+        nothing "$path" || is_new_record "$path" || tell "$path"
+    done
+}
+# Of the folders, and what is in them that is not of this change.
+faults_around() {
+    folders_fault
+    for path in "$change" "$change"/* "$change"/.[!.]*; do
+        nothing "$path" && continue
+        case ${path##*/} in
+            change | new | seen | old | out | gone) if [ -L "$path" ] || [ ! -d "$path" ]; then tell "$path"; fi ;;
+            copy | step | record.json | seen.json | old.json | out.json | gone.json | new.tar.gz | new.tar.xz) ;;
+            *) tell "$path" ;;
+        esac
+    done
+    for kept in new seen old out gone; do
+        for path in "$change/$kept"/* "$change/$kept"/.[!.]*; do
+            nothing "$path" && continue
+            case " {all} " in *" ${path##*/} "*) ;; *) tell "$path" ;; esac
+        done
+    done
+}
+# Whether there is anything to put back: ending with $1, by any of its names or as the copy.
+kept() { ! nothing "$change/out$1" || ! nothing "$change/seen$1" || ! nothing "$change/old$1"; }
+was_there() { case " $old " in *" $name "*) ;; *) return 1 ;; esac; }
+# Of the file $name, for undoing the change: what is in its place, and that there is something to put
+# there. A file that was not there before and is someone else's now is none of this change's.
+faults_to_undo_file() {
+    faults_kept
+    path="$app/$name"
+    if ! was_there; then
+        [ "$path" -ef "$change/new/$name" ] || ! is_new "$path" "$name" || tell "$path"
+    elif nothing "$path" || [ "$path" -ef "$change/new/$name" ]; then
+        kept "/$name" || tell "$path"
+    else
+        is_old "$path" "$name" || tell "$path"
     fi
-    put_back "$record" .json is_record '' || return 1
+    [ ! "$path" -ef "$change/new/$name" ] || is_new "$path" "$name" || tell "$path"
+}
+faults_to_undo_record() {
+    faults_kept_records
+    if nothing "$record" || [ "$record" -ef "$change/record.json" ]; then
+        kept .json || tell "$record"
+    else
+        is_record "$record" || tell "$record"
+    fi
+    [ ! "$record" -ef "$change/record.json" ] || is_new_record "$record" || tell "$record"
+}
+faults_to_undo() {
+    faults_around
+    for name in {all}; do faults_to_undo_file; done
+    faults_to_undo_record
+}
+# After undoing it: everything is as it was before.
+faults_undone() {
+    faults_to_undo
+    for name in {all}; do
+        path="$app/$name"
+        if [ "$path" -ef "$change/new/$name" ] || { was_there && nothing "$path"; }; then tell "$path"; fi
+    done
+    if nothing "$record" || [ "$record" -ef "$change/record.json" ]; then tell "$record"; fi
+}
+# After all of it is done. Where a program was removed, whatever is there now is someone else's.
+faults_done() {
+    faults_around
+    for name in {all}; do faults_kept; done
+    for name in $new; do is_new "$app/$name" "$name" || tell "$app/$name"; done
+    faults_kept_records
+    if [ -n "$new" ]; then
+        is_new_record "$record" || tell "$record"
+    else
+        nothing "$record" || tell "$record"
+    fi
+}
+# While nothing was moved yet: what there are copies of already is still in its place, whatever became
+# of it. Only then are the copies not needed.
+faults_unchanged() {
+    folders_fault
+    for name in $old; do
+        if kept "/$name" && nothing "$app/$name"; then tell "$app/$name"; fi
+        nothing "$change/out/$name" || tell "$change/out/$name"
+    done
+    if kept .json && nothing "$record"; then tell "$record"; fi
+    nothing "$change/out.json" || tell "$change/out.json"
+}
+# Puts back what is missing and takes away what this change put there, file by file, if everything
+# there is of that file is as it should be. It can be repeated.
+undo() {
+    [ -z "$(folders_fault)" ] || return 0
+    for name in {all}; do
+        [ -z "$(faults_to_undo_file)" ] || continue
+        path="$app/$name"
+        if [ "$path" -ef "$change/new/$name" ]; then
+            take "$path" "$change/gone/$name" "$change/new/$name" is_new "$name" || continue
+        fi
+        if was_there; then put_back "$path" "/$name" is_old "$name"; fi
+    done
+    if [ -z "$(faults_to_undo_record)" ]; then
+        if [ ! "$record" -ef "$change/record.json" ] ||
+            take "$record" "$change/gone.json" "$change/record.json" is_new_record ''; then
+            put_back "$record" .json is_record ''
+        fi
+    fi
     settle "$app" "$store"
-    [ -z "$(differences)" ]
 }
 # If nothing is at $1, puts there what was: the file that was moved away, by either of its names, or
 # else its copy. Only one of which $3 says that its contents are the same.
@@ -406,33 +533,6 @@ put_back() {
         fi
     done
     copy "$change/old$2" "$1" "$3" "$4"
-}
-# Everything that is not as it was before the change, or not as the change left it.
-differences() {
-    folders_fault
-    is_record "$record" || echo "$record"
-    for name in $old; do
-        is_old "$app/$name" "$name" || [ "$app/$name" -ef "$change/new/$name" ] || echo "$app/$name"
-    done
-    for kept in seen out old; do
-        for name in $old; do
-            path="$change/$kept/$name"
-            nothing "$path" || is_old "$path" "$name" || echo "$path"
-        done
-        path="$change/$kept.json"
-        nothing "$path" || is_record "$path" || echo "$path"
-    done
-    for name in $new; do
-        if [ "$app/$name" -ef "$change/new/$name" ]; then echo "$app/$name"; fi
-        path="$change/gone/$name"
-        nothing "$path" || is_new "$path" "$name" || echo "$path"
-    done
-}
-tell_differences() {
-    echo "Not everything could be put back. This is not as it was:"
-    differences | sed 's/^/  /'
-    echo "What was there before is kept in $change/old. Move the files above elsewhere if they are yours, then choose Look again in Arcnix and review the recovery."
-    echo "To keep everything as it is now instead, remove $change, $journal and $store/lock."
 }
 # Clears what this change made for itself. The journal goes after what it is needed for.
 clean() {
@@ -529,6 +629,7 @@ take_out "$record" "$change/out.json" "$change/seen.json" is_record ''
 {place_record}settle "$store"
 check_moved
 is_record "$change/out.json" || fail "$record was changed meanwhile"
+[ -z "$(faults_done)" ] || fail "not everything is as this left it"
 note committed || fail "$journal cannot be written"
 "#;
 
@@ -564,7 +665,8 @@ trap '' HUP INT PIPE TERM
 # The journal's first text, if it was cut off right there.
 draft="$store/.transaction.$(sed -n 's/^  "install_id": "\([A-Za-z0-9]*\)",$/\1/p' "$journal")"
 at=$step
-if [ "$at" = prepared ]; then echo "{untouched}"; fi
+# This knows less than the change itself did: anything that differs stops it.
+careful=yes
 "#;
 
 /// What the person asks to review.
@@ -766,6 +868,7 @@ impl Change {
         let common = COMMON
             .replace("{failed}", failed)
             .replace("{undone}", "{from} is there as before.")
+            .replace("{untouched}", "")
             .replace("{finished}", finished);
         self.fill(&[head, &common, CHANGE].concat())
     }
@@ -789,12 +892,12 @@ impl Interrupted {
                 "{undone}",
                 &format!("{{from}} is there as before the {noun}. {again}"),
             )
-            .replace("{finished}", &format!("The {noun} was done. {again}"));
-        let rest = RECOVERY.replace(
-            "{untouched}",
-            &format!("The {noun} had changed nothing. {again}"),
-        );
-        self.change.fill(&[&*head, &common, &rest].concat())
+            .replace("{finished}", &format!("The {noun} was done. {again}"))
+            .replace(
+                "{untouched}",
+                &format!("The {noun} had changed nothing. {again}"),
+            );
+        self.change.fill(&[&*head, &common, RECOVERY].concat())
     }
 }
 
@@ -1590,16 +1693,16 @@ fi"#,
                         assert!(said.contains(why), "{case}: {said}");
                         assert_eq!(said.contains("Downloading"), meanwhile, "{said}");
                         if meanwhile {
-                            // What the case itself did stays, and nothing of the update does.
+                            // What the case itself did stays, and nothing of the update does. Only
+                            // through a link nothing is cleared: it may lead to someone else's.
                             let left = bench.tree();
-                            assert!(
-                                !left.keys().any(|path| {
-                                    path.contains("/change")
-                                        || path.contains("transaction")
-                                        || path.contains("/lock")
-                                }),
-                                "{case}: {left:?}"
-                            );
+                            let own = |path: &String| {
+                                path.contains("/change")
+                                    || path.contains("transaction")
+                                    || path.contains("/lock")
+                            };
+                            let link = *why == "is a link";
+                            assert_eq!(left.keys().any(own), link, "{case}: {left:?}");
                             assert!(bench.read(".octos/bin/octos").contains("9.0.0"));
                         } else {
                             assert_eq!(bench.tree(), before, "{case}");
@@ -1687,7 +1790,9 @@ fi"#,
                             .iter()
                             .any(|name| path.contains(name))
                     };
-                    assert!(!left.keys().any(own), "{case}: {left:?}");
+                    // Through a link nothing is cleared: it may lead to someone else's.
+                    let link = why == "is a link";
+                    assert_eq!(left.keys().any(own), link, "{case}: {left:?}");
                 } else {
                     assert_eq!(left, before, "{case}");
                 }
@@ -1726,46 +1831,57 @@ fi"#,
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn an_update_of_octoscode_can_be_cut_off_anywhere() {
+        it_can_be_cut_off_anywhere_and_is_recovered(Component::Octoscode, false);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_update_of_octos_can_be_cut_off_anywhere() {
+        it_can_be_cut_off_anywhere_and_is_recovered(Component::Octos, false);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_removal_can_be_cut_off_anywhere() {
+        it_can_be_cut_off_anywhere_and_is_recovered(Component::Octoscode, true);
+    }
+
     /// Cut off after each of its changes, one after the other, as by `kill -9`. The recovery then
     /// always ends with the old version or the new one, whole, and nothing else is different.
     #[cfg(unix)]
-    #[test]
-    fn it_can_be_cut_off_anywhere_and_is_recovered() {
-        for (component, removal) in [
-            (Component::Octoscode, false),
-            (Component::Octos, false),
-            (Component::Octoscode, true),
-        ] {
-            let whole = Bench::new(component);
-            whole.after(0, ":");
-            let (code, said) = if removal {
-                whole.remove()
-            } else {
-                whole.update()
-            };
-            assert_eq!(code, Some(0), "{said}");
-            let changes = whole.changes();
-            assert!(changes > 20, "{changes}");
-            let next = std::sync::atomic::AtomicUsize::new(1);
-            let ends = std::sync::Mutex::new([0; 3]);
-            std::thread::scope(|scope| {
-                for _ in 0..8 {
-                    scope.spawn(|| {
-                        loop {
-                            let count = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            if count > changes {
-                                break;
-                            }
-                            let end = cut_off(component, removal, count);
-                            ends.lock().unwrap()[end] += 1;
+    fn it_can_be_cut_off_anywhere_and_is_recovered(component: Component, removal: bool) {
+        let whole = Bench::new(component);
+        whole.after(0, ":");
+        let (code, said) = if removal {
+            whole.remove()
+        } else {
+            whole.update()
+        };
+        assert_eq!(code, Some(0), "{said}");
+        let changes = whole.changes();
+        assert!(changes > 20, "{changes}");
+        let next = std::sync::atomic::AtomicUsize::new(1);
+        let ends = std::sync::Mutex::new([0; 3]);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    loop {
+                        let count = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if count > changes {
+                            break;
                         }
-                    });
-                }
-            });
-            // Before the journal, undone, done.
-            let ends = ends.into_inner().unwrap();
-            assert!(ends[0] <= 4 && ends[1] > 10 && ends[2] > 3, "{ends:?}");
-        }
+                        let end = cut_off(component, removal, count);
+                        ends.lock().unwrap()[end] += 1;
+                    }
+                });
+            }
+        });
+        // Before the journal, undone, done.
+        let ends = ends.into_inner().unwrap();
+        assert!(ends[0] <= 4 && ends[1] > 10 && ends[2] > 3, "{ends:?}");
     }
 
     #[cfg(unix)]
@@ -2043,6 +2159,139 @@ fi"#,
             assert!(said.contains(&path), "{said}");
             assert!(bench.there(&bench.store("transaction.json")));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn m3_review_recovery_does_not_publish_a_changed_backup() {
+        let b = Bench::new(Component::Octoscode);
+        let change = b.removal();
+        review_pause(&b, change, "in-place");
+        let program = b.program("octoscode");
+        assert!(!b.there(&program));
+        b.put(&b.store("change/old/octoscode"), "changed backup");
+        let (code, said) = b.recover(change);
+        assert!(
+            !b.there(&program),
+            "unverified backup restored to live path: {said}"
+        );
+        assert_ne!(code, Some(0));
+        assert!(b.there(&b.store("transaction.json")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn m3_review_committed_recovery_checks_the_final_files() {
+        let b = Bench::new(Component::Octoscode);
+        let change = Change::Update(b.update);
+        review_pause(&b, change, "committed");
+        let old = b.store("change/old/octoscode");
+        assert!(b.there(&old));
+        std::fs::remove_file(b.home.join(b.program("octoscode"))).unwrap();
+        let (code, said) = b.recover(change);
+        assert!(b.there(&old), "lost the only remaining program: {said}");
+        assert_ne!(code, Some(0));
+        assert!(b.there(&b.store("transaction.json")));
+    }
+
+    /// Whichever file differs from what the change left, at any step: a recovery touches nothing,
+    /// however often it runs, and does its work once that file is as it was.
+    #[cfg(unix)]
+    #[test]
+    fn a_recovery_changes_nothing_while_anything_differs() {
+        let cases = [
+            (Component::Octos, false),
+            (Component::Octoscode, false),
+            (Component::Octoscode, true),
+        ];
+        std::thread::scope(|scope| {
+            for (component, removal) in cases {
+                for step in ["backed-up", "in-place", "committed"] {
+                    scope.spawn(move || {
+                        let bench = Bench::new(component);
+                        let before = bench.tree();
+                        let change = if removal {
+                            bench.removal()
+                        } else {
+                            Change::Update(bench.update)
+                        };
+                        review_pause(&bench, change, step);
+                        let paused = bench.tree();
+                        let app = format!("./{}/", component.folder());
+                        let record = format!("./{}", bench.record());
+                        let work = format!("./{}/", bench.store("change"));
+                        let files = paused.iter().filter(|(path, text)| {
+                            let own = path.starts_with(&app) && !path.ends_with("/mine");
+                            (own || path.starts_with(&work) || **path == record)
+                                && *text != "folder"
+                                && !path.contains("/new.tar")
+                                && !path.ends_with("/change/step")
+                        });
+                        let mut count = 0;
+                        for (path, text) in files {
+                            count += 1;
+                            bench.put(path, "changed");
+                            let changed = bench.tree();
+                            for _ in 0..2 {
+                                let (code, said) = bench.recover(change);
+                                assert_eq!(code, Some(1), "{step} {path}: {said}");
+                                assert!(said.contains(&path[1..]), "{step} {path}: {said}");
+                                assert_eq!(bench.tree(), changed, "{step} {path}");
+                            }
+                            bench.put(path, text);
+                        }
+                        assert!(count >= 4, "{step}: {paused:?}");
+                        // Nor does it clear a folder with something in it that it does not know.
+                        let other = bench.store("change/old/mine");
+                        bench.put(&other, "mine");
+                        let (code, said) = bench.recover(change);
+                        assert!(code == Some(1) && said.contains(&other), "{said}");
+                        assert_eq!(bench.read(&other), "mine");
+                        std::fs::remove_file(bench.home.join(&other)).unwrap();
+                        assert_eq!(bench.tree(), paused);
+
+                        let (code, said) = bench.recover(change);
+                        assert_eq!(code, Some(0), "{step}: {said}");
+                        if step == "committed" {
+                            assert!(bench.is_changed(change, &before), "{said}");
+                        } else {
+                            assert_eq!(bench.tree(), before, "{said}");
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    /// A file that is gone comes back from any copy that is left of it, and only from a whole one.
+    #[cfg(unix)]
+    #[test]
+    fn a_recovery_uses_the_copies_that_are_left() {
+        let copies = ["seen", "old", "out"];
+        std::thread::scope(|scope| {
+            for left in copies.map(Some).into_iter().chain([None]) {
+                scope.spawn(move || {
+                    let bench = Bench::new(Component::Octos);
+                    let before = bench.tree();
+                    let change = Change::Update(bench.update);
+                    review_pause(&bench, change, "in-place");
+                    for copy in copies.iter().filter(|copy| Some(**copy) != left) {
+                        let path = bench.store(&format!("change/{copy}/clock"));
+                        std::fs::remove_file(bench.home.join(path)).unwrap();
+                    }
+                    let paused = bench.tree();
+                    let (code, said) = bench.recover(change);
+                    if left.is_some() {
+                        assert_eq!(code, Some(0), "{left:?}: {said}");
+                        assert_eq!(bench.tree(), before, "{left:?}");
+                    } else {
+                        assert_eq!(code, Some(1), "{said}");
+                        assert!(said.contains("/.octos/bin/clock"), "{said}");
+                        assert_eq!(bench.tree(), paused);
+                    }
+                });
+            }
+        });
     }
 
     /// So whichever folder on the way is a link, whichever change it is and whenever that comes up:
