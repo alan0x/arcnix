@@ -61,7 +61,7 @@ use semver::Version;
 use serde::Deserialize;
 
 use super::octoscode::{Backend, Found};
-use super::octoscode_install::{FETCH, Installation, RECORD_SUM, Requirements, package, unpack};
+use super::octoscode_install::{Installation, RECORD_SUM, Requirements, address, package};
 use super::octoscode_records::{self as records, Component, Id, Installed, Owner, Release};
 
 /// The only layout of a journal so far.
@@ -483,7 +483,7 @@ is_begun_copy() {
 # What an update loads and unpacks can't be told by its contents before it is whole. So each of these
 # files is made here first, empty and with a second name in own, and made lists their numbers. Only
 # then anything is written into them. As long as a file has that second name, no other has its number.
-number_of() { ls -di "$1" | awk '{ print $1 }'; }
+number_of() { ls -diL "$1" | awk '{ print $1 }'; }
 made_list() {
     echo "$install_id"
     for own in $loaded; do echo "$own $(number_of "$change/own/$own")"; done
@@ -497,12 +497,11 @@ is_listed() {
 # Whether own/$1 is the file that was made then, and $2 is that very file.
 is_own() {
     is_listed && plain_file "$change/own/$1" && [ "$2" -ef "$change/own/$1" ] &&
-        grep -qxF "$1 $(number_of "$change/own/$1")" "$change/made"
+        has_number "$1" "$change/own/$1"
 }
-# Whether nothing was unpacked yet, so that the download need not be whole.
-is_loading() {
-    for unpacked in $new; do [ ! -s "$change/new/$unpacked" ] || return 1; done
-}
+has_number() { grep -qxF "$1 $(number_of "$2")" "$change/made"; }
+# Whether the download is there, all of it. Nothing is unpacked before that.
+is_loaded() { [ "$(sum_of "$change/{archive_file}")" = {archive_sum} ]; }
 # Whether all that is new is there. The record of it is written after that, and the copies after the
 # record.
 is_unpacked() {
@@ -539,14 +538,14 @@ expected() {
         made) is_listed || { plain_folder "$change/own" && begins "$spot" made_list; } ;;
         {archive_file})
             [ -n "$new" ] && plain_file "$spot" && {
-                { [ "$at" = prepared ] && is_loading && is_own "$file" "$spot"; } ||
-                    [ "$(sum_of "$spot")" = {archive_sum} ]
+                { [ "$at" = prepared ] && is_own "$file" "$spot"; } || is_loaded
             }
             ;;
-        # Whole, or the very file that was made for it, while there is something to unpack it from.
+        # Whole, or the very file that was made for it: empty, or with what it is unpacked from.
         new/*)
             if [ "$at" = prepared ]; then
-                is_own "$file" "$spot" || { plain_file "$change/{archive_file}" && is_new "$spot" "$file"; }
+                { is_own "$file" "$spot" && { [ ! -s "$spot" ] || is_loaded; }; } ||
+                    { plain_file "$change/{archive_file}" && is_new "$spot" "$file"; }
             else
                 is_new "$spot" "$file"
             fi
@@ -755,7 +754,7 @@ nothing "$change" || fail "$change is there already, and is not of this change"
 mkdir "$store/lock" || fail "an installation may be running. If none is, remove $store/lock and run this again"
 locked=yes
 
-{fetch}# Whether everything is what you read about, and at rest. Asked first of all, and again right
+# Whether everything is what you read about, and at rest. Asked first of all, and again right
 # before the change.
 check() {
     check_folders
@@ -788,7 +787,7 @@ at=prepared
 rm -f "$draft"
 draft=''
 mkdir "$change" "$change/seen" "$change/old" "$change/out"
-{unpack}
+{make}{load}{unpacked}
 # From here on it takes a moment, and is not interrupted.
 trap '' HUP INT PIPE TERM
 check
@@ -839,14 +838,73 @@ for tool in {tools}; do command -v "$tool" >/dev/null || fail "$tool is needed";
 const MAKE: &str = r#"mkdir "$change/new" "$change/gone" "$change/own"
 for name in $loaded; do
     (set -C && : >"$change/own/$name") || fail "$change/own/$name cannot be written"
+    # All but the download and the data are programs.
+    case $name in *.*) ;; *) chmod 700 "$change/own/$name" ;; esac
 done
 settle "$change/own"
 made_list >"$change/made"
 settle "$change/made" "$change"
+place_of() { if [ "$1" = {archive_file} ]; then echo "$change/$1"; else echo "$change/new/$1"; fi; }
 for name in $loaded; do
-    if [ "$name" = {archive_file} ]; then to="$change/$name"; else to="$change/new/$name"; fi
+    to=$(place_of "$name")
     ln -T "$change/own/$name" "$to" || fail "$to cannot be written"
 done
+"#;
+
+/// The download, and what is in it. A name may lead to someone else's file by the time something is
+/// written. So nothing is written by name: each file is opened without changing it, and written
+/// into only once it is certain that the open one is the one that was made for this.
+const LOAD: &str = r#"
+# Goes on only if the files that were made for $@ are where they were put, and still empty.
+check_made() {
+    check_folders
+    for made in "$change" "$change/own" "$change/new"; do
+        plain_folder "$made" || fail "$made is not the folder that this made. It is unchanged"
+    done
+    is_listed || fail "$change/made is not the list that this wrote. It is unchanged"
+    for made in "$@"; do
+        for spot in "$change/own/$made" "$(place_of "$made")"; do
+            is_own "$made" "$spot" && [ ! -s "$spot" ] ||
+                fail "$spot is not the empty file that this made. It is unchanged"
+        done
+    done
+}
+# Opens the file that was made for $1, as 8. What is written there goes into that very file, whatever
+# has its name by then.
+open_made() {
+    check_made "$1"
+    exec 8>>"$change/own/$1"
+    has_number "$1" /dev/fd/8 || fail "$change/own/$1 is not the file that this made. It is unchanged"
+}
+close_made() {
+    exec 8>&-
+    for spot in "$change/own/$1" "$(place_of "$1")"; do
+        is_own "$1" "$spot" || fail "$spot is not the file that this made. It is unchanged"
+    done
+}
+address={address}
+echo "Downloading $address"
+check_made $loaded
+open_made {archive_file}
+if command -v curl >/dev/null; then
+    curl -fL --proto =https --max-time 1800 "$address" >&8 || fail "the download did not finish"
+else
+    wget -O - "$address" >&8 || fail "the download did not finish"
+fi
+close_made {archive_file}
+is_loaded || fail "the download is not the expected file"
+echo "Unpacking {to}"
+check_made $new
+for name in $new; do
+    open_made "$name"
+    tar {unpacking} "$change/{archive_file}" --occurrence=1 "{inside}$name" >&8 || fail "$name cannot be unpacked"
+    close_made "$name"
+done
+# Compared before any of it is run.
+for name in $new; do
+    is_new "$change/new/$name" "$name" || fail "the unpacked files are not the expected ones"
+done
+"$change/new/{name}" --version | grep -F "{name} {to_version} " || fail "{to} does not run here"
 "#;
 
 /// After it: all is whole, so its contents tell what it is from here on.
@@ -1040,18 +1098,15 @@ impl Change {
         // For the copies, their own size is added on the server.
         let space = if to.is_some() { needs.space } else { 1000 };
         let folders = [records::folders(), from.component.folders()].concat();
-        let unpacked = to.map(|to| {
-            format!(
-                "{MAKE}{}{UNPACKED}",
-                // Into the files that are there, and not in place of them.
-                unpack(to, "$change/new").replace("--no-same-owner", "--no-same-owner --overwrite"),
-            )
-        });
-        // As `unpack` names it.
-        let archive_file = match (to, from.component) {
-            (None, _) => "none",
-            (Some(_), Component::Octoscode) => "new.tar.xz",
-            (Some(_), Component::Octos) => "new.tar.gz",
+        let (archive_file, unpacking) = match (to, from.component) {
+            (None, _) => ("none", ""),
+            (Some(_), Component::Octoscode) => ("new.tar.xz", "-xJOf"),
+            (Some(_), Component::Octos) => ("new.tar.gz", "-xzOf"),
+        };
+        // The folder in the archive.
+        let inside = match from.component {
+            Component::Octoscode => format!("octoscode-{}/", records::target(from.machine)),
+            Component::Octos => String::new(),
         };
         let mut loaded = new.clone();
         if to.is_some() {
@@ -1061,12 +1116,17 @@ impl Change {
         let update = |text: &'static str| if to.is_some() { text } else { "" };
         // Longer texts first: they hold some of the names below.
         [
-            ("{fetch}", update(FETCH)),
             ("{download}", update(DOWNLOAD)),
             ("{place}", update(PLACE)),
             ("{place_record}", update(PLACE_RECORD)),
             ("{record_sum}", RECORD_SUM),
-            ("{unpack}", &unpacked.unwrap_or_default()),
+            ("{make}", update(MAKE)),
+            ("{load}", update(LOAD)),
+            ("{unpacked}", update(UNPACKED)),
+            ("{unpacking}", unpacking),
+            ("{inside}", &inside),
+            ("{address}", &to.map(address).unwrap_or_default()),
+            ("{to_version}", to.map_or("", |to| to.version)),
             ("{folders}", &folders.join(" ")),
             ("{store}", records::FOLDER),
             ("{folder}", from.component.folder()),
@@ -1517,13 +1577,13 @@ pub(super) mod tests {
             } else {
                 "mv \"$@\""
             };
-            // This one can only put other files in their place, and the script asks for the opposite.
+            // It stops after the first file of that name, with another option there.
             let unpack = if mac {
-                "t=$(mktemp -d \"$BENCH/t.XXXXXX\"); to=$4; kind=$1; from=$2; shift 4; for a do shift; [ \"$a\" = --overwrite ] || set -- \"$@\" \"$a\"; done; tar \"$kind\" \"$from\" -C \"$t\" \"$@\" && (cd \"$t\" && for f in *; do cp -p \"$f\" \"$to/$f\" || exit; done)"
+                "[ \"$3\" = --occurrence=1 ] && tar \"$1\" \"$2\" -q \"$4\""
             } else {
                 "tar \"$@\""
             };
-            let download = "from=; to=; while [ $# -gt 0 ]; do case $1 in -o) to=$2; shift;; https:*) from=$1;; esac; shift; done\ncp \"$BENCH/archives/${from##*/}\" \"$to\"";
+            let download = "for from; do :; done\ncat \"$BENCH/archives/${from##*/}\"";
             for (name, real) in [
                 ("ln", link),
                 ("mv", rename),
@@ -1531,12 +1591,16 @@ pub(super) mod tests {
                 ("rmdir", "rmdir \"$@\""),
                 ("mkdir", "mkdir \"$@\""),
                 ("cp", "cp \"$@\""),
+                ("chmod", "chmod \"$@\""),
                 ("mktemp", "mktemp \"$@\""),
                 ("tar", unpack),
                 ("sync", ":"),
                 ("curl", download),
             ] {
-                tool(name, &format!("{real}; status=$?\n. \"$BENCH/also\"\nexit $status"));
+                tool(
+                    name,
+                    &format!("{real}; status=$?\n. \"$BENCH/also\"\nexit $status"),
+                );
             }
             if mac {
                 tool("xz", "exit 0");
@@ -1644,15 +1708,18 @@ pub(super) mod tests {
             }
             let archive = self.root.path().join("archives").join(name);
             let (base, inner) = match component {
-                Component::Octoscode => (made, &*folder),
-                Component::Octos => (made.join(folder), "."),
+                Component::Octoscode => (made, vec![&*folder]),
+                Component::Octos => (
+                    made.join(folder),
+                    files.iter().map(|(name, _)| *name).collect(),
+                ),
             };
             let status = std::process::Command::new("tar")
                 .arg(options)
                 .arg(&archive)
                 .arg("-C")
                 .arg(base)
-                .arg(inner)
+                .args(inner)
                 .env("COPYFILE_DISABLE", "1")
                 .status();
             assert!(status.unwrap().success());
@@ -1891,11 +1958,12 @@ fi"#,
                 .filter(|word| word.contains("://"))
                 .collect();
             assert_eq!(addresses.len(), 1);
-            assert!(addresses[0].starts_with("https://github.com/octos-org/octos"));
+            assert!(addresses[0].starts_with("address=https://github.com/octos-org/octos"));
             assert!(addresses[0].contains(to.version) && addresses[0].contains(to.machine));
             assert!(script.contains(to.archive));
-            // Into the files that were made for it: by itself, `tar` puts others in their place.
-            assert!(script.contains(" --no-same-owner --overwrite"));
+            // No tool of these opens a file by its name to write into it.
+            assert!(!script.contains("--overwrite") && !script.contains(" -C \""));
+            assert_eq!(script.matches(" >&8 ").count(), 3);
             assert!(!recovery(update).contains("://"), "nothing is downloaded");
             for script in [removal.script(), recovery(removal)] {
                 for word in ["://", "curl", "tar ", "Downloading"] {
@@ -2040,7 +2108,7 @@ fi"#,
                         if meanwhile {
                             // While it unpacks. Its own file is only swapped, never written into.
                             let tar = format!("'{}/tar' \"$@\"", tools().display());
-                            bench.tool("tar", &format!("{tar}; status=$?; ({vars})\nexit $status"));
+                            bench.tool("tar", &format!("{tar}; status=$?; [ \"$4\" != octos ] || ({vars}) >&2\nexit $status"));
                         } else {
                             bench.shell(&vars);
                         }
@@ -2166,12 +2234,7 @@ fi"#,
         let before = bench.tree();
         for (tool, text, code, why) in [
             ("curl", "exit 22", 1, "the download did not finish"),
-            (
-                "curl",
-                "while [ $# -gt 1 ]; do [ \"$1\" = -o ] && echo x > \"$2\"; shift; done",
-                1,
-                "not the expected file",
-            ),
+            ("curl", "echo x", 1, "not the expected file"),
             (
                 "df",
                 "echo Filesystem; echo 'disk 9 9 99999 1% /'",
@@ -2897,17 +2960,11 @@ fi"#,
 
         // Cut off while it loads, while it unpacks, and while it writes the new record.
         for (tool, text) in [
+            ("curl", "printf part"),
+            ("tar", "printf part"),
             (
-                "curl",
-                "while [ \"$1\" != -o ]; do shift; done; printf part > \"$2\"",
-            ),
-            ("tar", "printf part > \"$4/clock\""),
-            (
-                "tar",
-                &format!(
-                    "'{}/tar' \"$@\"; printf '{{\\n  \"sch' > \"$4/../record.json\"",
-                    tools().display()
-                ),
+                "sync",
+                "case \"$*\" in */change/record.json) printf '{\\n  \"sch' > \"$1\";; *) exit;; esac",
             ),
         ] {
             let bench = Bench::new(Component::Octos);
@@ -2931,7 +2988,7 @@ fi"#,
     fn an_unfinished_file_is_known_by_what_was_made_for_it() {
         let kill = "kill -9 \"$(cat \"$BENCH/pid\")\"";
         // The tool that is cut off, what it still does, and the files that are there by then.
-        let loading = "while [ \"$1\" != -o ]; do shift; done; printf part > \"$2\"";
+        let loading = "printf part";
         let cases = [
             (
                 Component::Octos,
@@ -2945,16 +3002,11 @@ fi"#,
                 loading,
                 ["new.tar.xz", "new/octoscode"],
             ),
-            (
-                Component::Octos,
-                "tar",
-                "printf part > \"$4/clock\"",
-                ["new/clock", "new/octos"],
-            ),
+            (Component::Octos, "tar", loading, ["new/clock", "new/octos"]),
             (
                 Component::Octoscode,
                 "tar",
-                "printf part > \"$4/octoscode\"",
+                loading,
                 ["new/octoscode", "own/octoscode"],
             ),
         ];
@@ -3010,6 +3062,72 @@ fi"#,
                     let (code, said) = bench.recover(change);
                     assert_eq!(code, Some(0), "{tool}: {said}");
                     assert_eq!(bench.tree(), before);
+                });
+            }
+        });
+    }
+
+    /// Someone else's file takes a name of the update's while that is loading or unpacking: before
+    /// the first byte, or between two files. It is never written into, the program that is there
+    /// stays, and once the update's own is back in its place the recovery goes through.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_takes_a_name_meanwhile_is_not_written_into() {
+        let cases = [
+            (Component::Octos, "curl", "", "new.tar.gz"),
+            (Component::Octos, "curl", "", "own/new.tar.gz"),
+            (Component::Octos, "curl", "", "own/clock"),
+            (Component::Octos, "curl", "", "made"),
+            (Component::Octos, "wget", "", "new/clock"),
+            (Component::Octoscode, "curl", "", "new.tar.xz"),
+            (Component::Octoscode, "tar", "octoscode", "new/octoscode"),
+            (Component::Octoscode, "tar", "octoscode", "own/octoscode"),
+            // The very one that is being unpacked, a later one, and one that is whole.
+            (Component::Octos, "tar", "clock", "new/clock"),
+            (Component::Octos, "tar", "clock", "own/clock"),
+            (Component::Octos, "tar", "octos", "new/model_catalog.json"),
+            (Component::Octos, "tar", "clock", "new/octos"),
+            (Component::Octos, "tar", "clock", "new.tar.gz"),
+        ];
+        std::thread::scope(|scope| {
+            for (component, tool, member, place) in cases {
+                scope.spawn(move || {
+                    let bench = Bench::new(component);
+                    let before = bench.tree();
+                    let change = Change::Update(bench.update);
+                    let real = if tool == "tar" { "tar" } else { "curl" };
+                    let path = bench.store(&format!("change/{place}"));
+                    bench.tool(
+                        tool,
+                        &format!(
+                            "for last; do :; done\ncase $last in *{member}) mv \"$HOME/{path}\" \"$BENCH/aside\"; printf 'saved separately' > \"$HOME/{path}\";; esac\nexec '{}/{real}' \"$@\"",
+                            tools().display()
+                        ),
+                    );
+                    let mut script = change.script();
+                    if tool == "wget" {
+                        script = script.replace("command -v curl", "false");
+                    }
+                    let (code, said) = bench.run(&script);
+                    let case = format!("{tool} {member} {place}");
+                    assert_eq!(code, Some(1), "{case}: {said}");
+                    assert!(said.contains(&format!("/change/{place}")), "{case}: {said}");
+                    let kept = bench.tree();
+                    for (path, text) in &before {
+                        assert_eq!(kept.get(path), Some(text), "{case}: {path}");
+                    }
+                    for _ in 0..2 {
+                        assert_eq!(bench.read(&path), "saved separately", "{case}");
+                        let (code, said) = bench.recover(change);
+                        assert_eq!(code, Some(1), "{case}: {said}");
+                        assert!(said.contains(&format!("/change/{place}")), "{said}");
+                        assert_eq!(bench.tree(), kept, "{case}");
+                    }
+                    let aside = bench.root.path().join("aside");
+                    std::fs::rename(aside, bench.home.join(&path)).unwrap();
+                    let (code, said) = bench.recover(change);
+                    assert_eq!(code, Some(0), "{case}: {said}");
+                    assert_eq!(bench.tree(), before, "{case}");
                 });
             }
         });
@@ -3327,7 +3445,7 @@ fi"#,
         bench.tool(
             "curl",
             &format!(
-                "(PATH='{tools}':$PATH; exec 9<&-; sh '{root}/second'; echo \"second $?\"; sh '{root}/third'; echo \"third $?\"; sh '{root}/fourth'; echo \"fourth $?\") 2>&1\nexec '{tools}/curl' \"$@\""
+                "(PATH='{tools}':$PATH; exec 9<&-; sh '{root}/second'; echo \"second $?\"; sh '{root}/third'; echo \"third $?\"; sh '{root}/fourth'; echo \"fourth $?\") >&2\nexec '{tools}/curl' \"$@\""
             ),
         );
         let (code, said) = bench.update();
@@ -3545,6 +3663,69 @@ esac"#,
             assert!(said.contains("running"), "{said}");
             assert_eq!(before, b.tree());
         }
+    }
+
+    /// The downloader has staged the archive but has not returned to the updater.
+    /// A separate, ordinary file takes the place of an extraction target, or
+    /// appears where it will write a record or journal step.
+    #[cfg(unix)]
+    fn check_during_download(component: Component, dest: &str, interrupt: bool) {
+        let b = Bench::new(component);
+        let before = b.tree();
+        let path = b.store(&format!("change/{dest}"));
+        let stop = if interrupt { "kill -9 \"$PPID\"" } else { ":" };
+        b.tool(
+            "curl",
+            &format!(
+                r#"set -e
+'{}/curl' "$@"
+printf 'saved separately' > "$BENCH/saved"
+mv -f "$BENCH/saved" "$HOME/{path}"
+echo placed > "$BENCH/placed"
+{stop}"#,
+                tools().display()
+            ),
+        );
+        let (code, said) = b.update();
+        assert!(b.root.path().join("placed").exists(), "{said}");
+        let current = || std::fs::read(b.home.join(&path)).ok();
+        let saved = Some(b"saved separately".to_vec());
+        assert_eq!(current(), saved, "lost {dest}, status {code:?}: {said}");
+        assert_ne!(code, Some(0), "{said}");
+        let change = Change::Update(b.update);
+        for _ in 0..2 {
+            let (code, said) = b.recover(change);
+            assert_ne!(code, Some(0), "{said}");
+            assert_eq!(current(), saved, "{said}");
+        }
+        std::fs::remove_file(b.home.join(&path)).unwrap();
+        let (code, said) = b.recover(change);
+        assert_eq!(code, Some(0), "{said}");
+        assert_eq!(b.tree(), before);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn m3_active_octos_target() {
+        check_during_download(Component::Octos, "new/clock", false);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn m3_active_octoscode_target() {
+        check_during_download(Component::Octoscode, "new/octoscode", false);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn m3_active_octos_interrupted_control() {
+        check_during_download(Component::Octos, "new/clock", true);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn m3_active_octoscode_interrupted_control() {
+        check_during_download(Component::Octoscode, "new/octoscode", true);
     }
 
     // After an update is cut off before the workspace exists, an

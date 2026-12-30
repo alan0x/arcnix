@@ -289,12 +289,26 @@ impl Found {
     }
 }
 
+/// Where a package is downloaded from.
+pub(super) fn address(release: &Release) -> String {
+    let (version, target) = (release.version, records::target(release.machine));
+    let file = match release.component {
+        Component::Octos => {
+            format!("octos/releases/download/v{version}/octos-bundle-{target}.tar.gz")
+        }
+        Component::Octoscode => {
+            format!("octoscode/releases/download/v{version}/octoscode-{target}.tar.xz")
+        }
+    };
+    format!("https://github.com/octos-org/{file}")
+}
+
 /// Downloads a package next to the folder `to`, which is there and empty, checks it, unpacks it
 /// there and tries its program. The files are checked against the digests that go into the record.
 pub(super) fn unpack(release: &Release, to: &str) -> String {
     let (version, archive) = (release.version, release.archive);
     let target = records::target(release.machine);
-    let files = release.digests();
+    let (address, files) = (address(release), release.digests());
     let checked = format!(
         "(cd \"{to}\" && sha256sum -c - >/dev/null) <<'END' || fail \"the unpacked files are not the expected ones\"\n{files}END\n"
     );
@@ -302,7 +316,7 @@ pub(super) fn unpack(release: &Release, to: &str) -> String {
         Component::Octos => format!(
             r#"
 # The Octos server and its tools.
-fetch https://github.com/octos-org/octos/releases/download/v{version}/octos-bundle-{target}.tar.gz \
+fetch {address} \
     {archive} \
     "{to}.tar.gz"
 tar -xzf "{to}.tar.gz" -C "{to}" --no-same-owner
@@ -312,7 +326,7 @@ tar -xzf "{to}.tar.gz" -C "{to}" --no-same-owner
         Component::Octoscode => format!(
             r#"
 # Octoscode.
-fetch https://github.com/octos-org/octoscode/releases/download/v{version}/octoscode-{target}.tar.xz \
+fetch {address} \
     {archive} \
     "{to}.tar.xz"
 tar -xJf "{to}.tar.xz" -C "{to}" --no-same-owner --strip-components=1 octoscode-{target}/octoscode

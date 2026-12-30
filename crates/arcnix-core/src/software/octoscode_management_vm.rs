@@ -11,7 +11,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use serde_json::Value;
 
 use super::octoscode::{self, Found};
-use super::octoscode_install::{package, script, stage};
+use super::octoscode_install::{address, package, script, stage};
 use super::octoscode_management::{Change, Hold, Interrupted, Leftover, Step};
 use super::octoscode_records::{self as records, Component, Owner, Release};
 use crate::automation::remote_tasks::quote;
@@ -129,6 +129,57 @@ fn started_during_the_backup(
     );
     assert_eq!(running, "yes\n", "{said}");
     assert_eq!(server.exec(&files)?, before, "the very files");
+    Ok(())
+}
+
+/// Puts a file of someone's in a place of the change right before `tool` runs for real, for what
+/// ends with `member`. It stays, by its number too, as does the program; without it the recovery is
+/// done.
+fn taken_meanwhile(
+    server: &Server,
+    component: Component,
+    script: &str,
+    (tool, member): (&str, &str),
+    place: &str,
+) -> Result<()> {
+    let name = component.name();
+    let place = place.replace("NAME", name);
+    let real = match tool {
+        "curl" => "cat \"$HOME/stub/archive\" #",
+        _ => "/usr/bin/tar",
+    };
+    let text = format!(
+        "#!/bin/sh\nfor last; do :; done\ncase $last in *{member})\n    set -- \"$HOME/{}/change\"/{place} \"$@\"\n    echo mine > \"$HOME/stub/mine\"; ls -i \"$HOME/stub/mine\" | cut -d' ' -f1 > \"$HOME/stub/number\"\n    echo \"$1\" > \"$HOME/stub/place\"; mv -f \"$HOME/stub/mine\" \"$1\"; shift;;\nesac\nexec {real} \"$@\"\n",
+        records::FOLDER
+    );
+    server.exec(&format!(
+        "mkdir -p \"$HOME/stub\" && cp -p \"$HOME/stub/{tool}\" \"$HOME/stub/before\" 2>/dev/null; printf %s {} > \"$HOME/stub/{tool}\" && chmod 700 \"$HOME/stub/{tool}\"",
+        quote(&text)
+    ))?;
+    server.start(script, "PATH=\"$HOME/stub:$PATH\"")?;
+    let said = server.until("ENDED\n")?;
+    server.exec(&format!(
+        "cd \"$HOME/stub\" && rm {tool} && if [ -e before ]; then mv before {tool}; fi"
+    ))?;
+    let path = server.exec("cat \"$HOME/stub/place\"")?;
+    let path = path.trim_end();
+    let kept = |said: &str| -> Result<()> {
+        ensure!(said.contains(path) && said.contains("status 1\n"), "{said}");
+        let file = server.exec(&format!(
+            "cat {0} && [ \"$(ls -i {0} | cut -d' ' -f1)\" = \"$(cat \"$HOME/stub/number\")\" ] && echo same",
+            quote(path)
+        ))?;
+        ensure!(file == "mine\nsame\n", "{tool} {place}: {file}");
+        Ok(())
+    };
+    kept(&said)?;
+    let interrupted = known(&server.find()?).context("no journal")?;
+    for _ in 0..2 {
+        kept(&server.run(&interrupted.script())?)?;
+    }
+    server.exec(&format!("rm {}", quote(path)))?;
+    let said = server.run(&interrupted.script())?;
+    ensure!(said.contains("status 0\n"), "{said}");
     Ok(())
 }
 
@@ -277,8 +328,27 @@ fn update(component: Component, account: &str, server: &Server) -> Result<()> {
     );
     whole(server, from)?;
 
+    // Loaded once more, and from here on only read again, by all but the last update.
+    let said = server.run(&format!(
+        "mkdir -p \"$HOME/stub\" && cd \"$HOME/stub\" && curl -fsSL -o archive {} && printf '#!/bin/sh\\nexec cat \"$HOME/stub/archive\"\\n' > curl && chmod 700 curl\n",
+        address(to)
+    ))?;
+    ensure!(said.contains("status 0\n"), "{said}");
+    // While it runs, someone else's file takes the name of one it is about to write: before the
+    // first byte of the download, and before the last program of the package.
+    let last = to.digests();
+    let last = last.trim_end().rsplit(' ').next().unwrap();
+    for (tool, member, place) in [
+        ("curl", "", "new/NAME"),
+        ("curl", "", "new.tar.*"),
+        ("tar", last, &*format!("new/{last}")),
+    ] {
+        taken_meanwhile(server, component, &script, (tool, member), place)?;
+        whole(server, from)?;
+    }
+
     // While it unpacks: what is half there is its own, and another file of that name is not.
-    server.exec("mkdir -p \"$HOME/stub\"; printf '#!/bin/sh\\n/usr/bin/tar \"$@\" & sleep 0.2; kill -9 $! $PPID\\n' > \"$HOME/stub/tar\"; chmod 700 \"$HOME/stub/tar\"")?;
+    server.exec(&"mkdir -p \"$HOME/stub\"; printf '#!/bin/sh\\nfor last; do :; done\\ncase $last in *NAME) /usr/bin/tar \"$@\" & sleep 0.2; kill -9 $! $PPID;; *) exec /usr/bin/tar \"$@\";; esac\\n' > \"$HOME/stub/tar\"; chmod 700 \"$HOME/stub/tar\"".replace("NAME", component.name()))?;
     server.start(&script, "PATH=\"$HOME/stub:$PATH\"")?;
     let said = server.until("ENDED\n")?;
     assert!(said.contains("status 137\n"), "{said}");
