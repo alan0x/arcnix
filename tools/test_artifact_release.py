@@ -45,6 +45,24 @@ class ArtifactTests(unittest.TestCase):
                 check_features.assert_called_with(binary, row)
                 smoke(row, self.tag, self.directory)
 
+    @patch("package_release.check_features")
+    def test_packaged_readmes_link_to_bundled_octoscode_help(self, check_features):
+        binary = self.directory / "arcnix"
+        binary.write_bytes(b"fixture")
+        row = BY_TRIPLE["aarch64-unknown-linux-gnu"]
+        archive = package(binary, row.target, self.tag, self.directory, "1.2.3")
+        check_features.assert_called_once_with(binary, row)
+        root = f"arcnix-{self.tag}-{row.platform}"
+        with tarfile.open(archive, "r:gz") as stream:
+            for readme, language in (("README.md", "en"), ("README.zh-CN.md", "zh-cn")):
+                with self.subTest(readme=readme):
+                    link = f"docs/{language}/octoscode.md"
+                    text = stream.extractfile(f"{root}/{readme}").read().decode("utf-8")
+                    self.assertIn(f"]({link})", text)
+                    self.assertIn(f"{root}/{link}", stream.getnames())
+                    source = Path(__file__).resolve().parents[1] / link
+                    self.assertEqual(stream.extractfile(f"{root}/{link}").read(), source.read_bytes())
+
     def test_linux_rejects_non_executable(self):
         row = BY_TRIPLE["x86_64-unknown-linux-gnu"]
         path = self.directory / row.filename(self.tag, "tarball")

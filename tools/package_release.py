@@ -125,8 +125,12 @@ def package(binary, target, tag, output, version):
             executable = staging / binary.name
             shutil.copy2(binary, executable)
             executable.chmod(0o755)
-        for name in ("LICENSE", "README.md", "README.zh-CN.md"):
-            shutil.copy2(ROOT / name, staging / name)
+        # Keep the relative Octoscode help links in both READMEs usable offline.
+        for name in ("LICENSE", "README.md", "README.zh-CN.md",
+                     "docs/en/octoscode.md", "docs/zh-cn/octoscode.md"):
+            destination = staging / name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / name, destination)
         vendor = ROOT / "crates/arcnix/assets/vendor"
         for name in ("xterm", "addon-fit", "phosphor"):
             licenses = staging / "LICENSES" / name
