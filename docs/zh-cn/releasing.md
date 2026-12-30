@@ -217,6 +217,43 @@ set `publish = false` in their Cargo manifests.
 
 - [ ] Intel Mac、Windows 和 Linux 版本不显示 Copilot，设置中仍为“AI 助手”。
 
+## Octoscode 发布审查
+
+应用中心中的 Octoscode（[帮助](octoscode.md)）由 `octoscode` 特性控制。**目前没有任何平台获准启用，也没有任何发布版本包含它。**按平台和服务器列出的现有依据见[验证记录](validation.md#octoscode-发布审查pr-102026-12-30)。
+
+每个平台单独批准，且必须有该平台自身的依据。在一个平台上看到的结果不能说明另一个平台的情况。远程端单独计算：x86-64 或 ARM64 的 Linux 服务器。
+
+### 批准平台之前
+
+- [ ] 分支已与当前 `main` 合并，且合并结果在所有平台上通过 CI。
+- [ ] 在该平台上使用打包后的应用，分别在 x86-64 和 ARM64 服务器上以英文和中文完成查找、安装、打开、关闭、检查、移除和再次安装。
+- [ ] 同一服务器的两个账号：一个账号安装的内容，另一个账号看不到。脚本或命令只发送到显示时对应的账号。
+- [ ] 按 **Enter** 之前不运行任何内容。在每一步尝试取消、断开连接和退出。
+- [ ] 应用中心中的 Docker、Nginx、pgAdmin、Git 和 htop 与不含此特性的构建一致。
+- [ ] Copilot 发送任何内容之前仍会询问，不更改任何内容，也不提供**运行**或**保存**。
+- [ ] 使用真实服务商密钥完成一次对话，或在发布说明中注明未测试。
+
+### 为平台启用
+
+获批后，在一个提交中完成：
+
+1. 在 `tools/release_targets.py` 中，仅为该平台的特性添加 `octoscode`。它不属于 `COPILOT`，应单独写在旁边。
+2. 在 `tools/test_release_targets.py` 中，将 `octoscode` 从 `CHANGES` 移到单独的集合，并在其中列出获批的平台。保留每个平台的精确列表、所有特性均已登记的检查，以及对其他平台和其他特性组合的拒绝。不要为了让测试通过而删除断言。
+3. 更新中英文的帮助页面、README 和改进记录，其中写明没有发布版本包含它。
+4. 为每个平台运行 `cargo xtask package`。打包工具会查询成品程序的特性（`--build-features`），与声明不完全一致时拒绝打包。
+
+### 撤回
+
+编译开关无法远程关闭。如果命令到达了其他账号或标签页、未按 **Enter** 就有内容运行、更改了未经核对的文件，或密钥外泄：
+
+1. 停止提供受影响的安装包。标注该版本，并说明在服务器上应如何处理。
+2. 在 `tools/release_targets.py` 中移除该平台的 `octoscode`，恢复测试，并用 `--build-features` 检查新安装包。
+3. 发布新版本。不要移动标签或替换安装包。
+
+没有此特性的 Arcnix 不会显示任何 Octoscode 内容，也不会触碰服务器上的内容：程序、Octos、密钥、对话和 Arcnix 的记录都会保留并继续可用。用户可以在任意终端中以 `~/.local/bin/octoscode` 打开 Octoscode，或按帮助页面的说明手动移除。**如果更新或移除曾中断，请先完成恢复，再退回**没有此特性的版本。
+
+以后的版本必须能继续读取此版本的记录和日志。Arcnix 发现更新格式的记录时，不提供安装、更新或移除，并保持一切原样。
+
 ## Website release sync
 
 After publishing a stable release, the separate `website-sync` job sends an

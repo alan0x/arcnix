@@ -1,5 +1,50 @@
 # 0.1 Validation Log
 
+## Octoscode release review, PR 10 (2026-12-30)
+
+The question is where Octoscode could be released, and what that rests on. **Nothing is enabled:** `tools/release_targets.py` is unchanged, and no package contains it. How a platform is approved, and how to take it back, is in [Releases](releasing.md#octoscode-release-review).
+
+**By platform of the desktop app.** *Run here* means run for this review at the commits named below. *Reviewer* means the independent run of the M3 review at `fe40077`.
+
+| Desktop platform | Automated tests | Release build | Window, by mouse and keyboard | Blocker |
+| --- | --- | --- | --- | --- |
+| macOS, Apple silicon | Run here, all four sets of features. Reviewer: the same | Run here, all four | **Not done.** Prior: the first preview was accepted (2026-12-23), before App Center had it, in a build steered through its web view | The walkthrough in the packaged app |
+| Linux ARM64 | Run here on Ubuntu 24.04: without the feature and with it | Run here, both | Run here, English and Chinese | None found. One system only (Ubuntu 24.04, X11, no graphics card) |
+| Linux x64 | Not run | Not run | Not done | All of it |
+| Windows x64 | Not run for this branch | Not run | Not done | All of it |
+| macOS, Intel | Not run | Not run | Not done | All of it |
+
+**By server.** All with accounts made for this in virtual machines, the published packages, and SSH with passwords.
+
+| Server | Find, install, open, check, remove | Update and recovery | From the app's window |
+| --- | --- | --- | --- |
+| Linux ARM64, Ubuntu 24.04 | Run here | Run here | Run here |
+| Linux x86-64, Ubuntu 24.04, **emulated** (QEMU on an ARM64 computer) | Run here | Run here | Install, open and a second account, run here |
+| Linux ARM64 with an older glibc, Ubuntu 22.04 | Refused with the reason, run here | Not offered | Run here |
+| Linux ARM64 with musl, Alpine 3.25 | Refused with the reason, run here | Not offered | Run here |
+| Linux on a real x86-64 computer | Not run | Not run | Not run |
+| macOS | Not run | Not offered | Not run |
+
+An update can be tried only from packages the publisher released earlier, since this Arcnix has no newer one for anybody.
+
+- **In the window.** A debug build of the app ran in Ubuntu 24.04 ARM64 under X11 with a window manager, and was used by real mouse and key events. The page was only read, never changed, by the test. It went through first connection, App Center, search, review, **Put in terminal**, **Enter**, **Look again**, the icon on the desktop, details, opening, **Check versions** and removal. The line waited in the terminal, and the server had nothing but the script's file, until **Enter**.
+- **Two accounts of one server** in one window: what the first installed, the second did not see, neither as an icon nor in App Center. It was offered an installation of its own. The first one's terminal was as it had been left.
+- **Chinese, a window of 900 × 640, and the keyboard:** nothing sticks out, all buttons can be reached, Tab stays in the dialog and Escape closes it. After Escape the focus is on the page and not on the button. App Center's dialog for Docker does the same.
+- **Interrupted:** Arcnix closed in the middle of a download, and the installation went on in the server's tmux and finished. The connection cut while a script was shown: the dialog closed, and nothing could be sent. Disconnected: the icon was gone, and back after connecting again.
+- **Removal** while Octoscode ran was refused, with its process named. After it ended, only the program and its record were gone, by comparison of the home folder.
+- **A folder** with a space and Chinese characters in its name, from its menu in Files: Octoscode ran in that folder, with its own downloads turned off, as the server's process list says.
+- **Servers it can't work on.** Without a PTY the terminal tab says that the server refused one, and nothing runs; the script's file stays. An address that can't be reached shows the connection's error, and nothing of Octoscode.
+- **Existing entries.** A build without the feature shows the same nine applications with the same buttons (Docker, Nginx, Caddy, Redis, PostgreSQL, pgAdmin, Git, htop, Certbot), and the word Octoscode nowhere, also when it is installed on the server. **Install…** of Docker opens its plan as before. Settings are the same in both, without Copilot.
+- **Candidate programs.** Optimized builds for macOS ARM64 with no feature, `octoscode`, the released three and all four, and for Linux ARM64 with none and `octoscode`, were asked with `--build-features` and given to the real packager for each platform. It took only the released three for macOS ARM64, and only the one with none for the others. The macOS disk image and the Linux archive were made from those; the image passed `tools/macos_dmg_smoke.sh`. Nothing was uploaded.
+- **Release tests** now refuse `octoscode` for all five platforms, alone and beside what ships there, and hold it to being independent of every other feature.
+- **Found and fixed:** an installation of both programs asked for 600 MB, the space of Octos alone. It needs 700 MB.
+- **With the current `main`** (0.9.0, `8598c32e`), merged in a separate copy: nine files conflict, five of them documents. For Octoscode this branch is right, and for the rest `main`; its lock file fits as it is. The result passes 1149 tests of `arcnix-core` and 410, 412, 417 and 419 of the desktop, and the formatting. Built on Linux ARM64, it showed App Center and the reviewed script in its window. That merge is not on any branch.
+- **Results** at `13363eb7`: on macOS ARM64 1056 tests of `arcnix-core` pass, and 408 of the desktop without features, 410 with `octoscode`, 415 with the three released Copilot features and 417 with all four; Clippy for all four, the formatting and the 10 release tests pass. On Linux ARM64, at `1072b851` with the same application, 1041, 410 without the feature and 412 with it. The 9 tests on a real server pass on ARM64 and on the emulated x86-64.
+
+**The emulated x86-64 server is slow,** and that showed something. While the computer was busy with other builds, signing in and `--version` took longer than Arcnix waits (15 and 4 seconds), and tests failed. Arcnix then said that the files were not verified yet, and offered neither an update nor a removal. Nothing was changed. Run with nothing beside them, the tests pass. It also showed two faults in the tests themselves, which are fixed: a stand-in for `mv` that called itself until the system refused more processes, and a program that was given two seconds to start. On the faster ARM64 server these had not been noticed; it passes with the repaired tests as well.
+
+**Not tested:** the packaged app's window on any platform; Windows, Intel Mac and Linux x64; a real x86-64 or macOS server; Wayland; a screen reader; Octoscode with a provider key, or any request to a model; a power loss; a home folder on NFS. What stays open from M3, below, still does.
+
 ## Changing Octoscode, M3 (2026-12-29)
 
 Checked with automated tests on macOS ARM64, and against the disposable Ubuntu 24.04 ARM64 virtual machine:

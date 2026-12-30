@@ -235,6 +235,59 @@ Use a separate macOS account or Mac with test servers and a test API key. A rele
 - [ ] The Intel Mac, Windows and Linux builds show no Copilot, and Settings still says
       **AI assistant**.
 
+## Octoscode release review
+
+Octoscode in App Center ([help](octoscode.md)) is behind the `octoscode` feature. **No platform is
+approved for it, and no release contains it.** The evidence so far, by platform and server, is in the
+[validation log](validation.md#octoscode-release-review-pr-10-2026-12-30).
+
+A platform is approved on its own, with evidence from that platform. What was seen on one says
+nothing about another. The remote side counts separately: a Linux server on x86-64 or ARM64.
+
+### Before a platform is approved
+
+- [ ] The branch is merged with the current `main`, and CI passes on the result on all platforms.
+- [ ] On that platform, in the packaged app: find, install, open, close, check, remove and install
+      again, on an x86-64 and on an ARM64 server, in English and in Chinese.
+- [ ] Two accounts of one server: what one installs, the other does not see. A script or command goes
+      only to the account it was shown for.
+- [ ] Nothing runs before **Enter**. Cancel, disconnect and quit at each step.
+- [ ] Docker, Nginx, pgAdmin, Git and htop in App Center are as in a build without the feature.
+- [ ] Copilot still asks before it sends anything, changes nothing, and offers no **Run** or **Save**.
+- [ ] One conversation with a real provider key, or the release notes say that this was not tested.
+
+### Enable it for a platform
+
+After the approval, in one commit:
+
+1. In `tools/release_targets.py`, add `octoscode` to the features of that platform only. It is not a
+   part of `COPILOT`: write it beside it.
+2. In `tools/test_release_targets.py`, take `octoscode` out of `CHANGES` into a set of its own, and
+   name the approved platforms there. Keep the exact list for each platform, the check that every
+   feature is known, and the refusals for all other platforms and for every other mix of features.
+   Do not delete an assertion to make the tests pass.
+3. In both languages, update the help page, the README and the changelog, which say that no release has it.
+4. Run `cargo xtask package` for each platform. The packager asks the finished program for its
+   features (`--build-features`) and refuses it unless they are exactly the declared ones.
+
+### Take it back
+
+A build switch cannot be turned off from afar. If a command reaches another account or tab, something
+runs without **Enter**, a file that was not checked is changed, or a key gets out:
+
+1. Stop offering the affected packages. Mark the release, and say what to do on the server.
+2. Remove `octoscode` from that platform in `tools/release_targets.py`, restore the test, and check
+   the new package with `--build-features`.
+3. Publish a new version. Do not move a tag or replace a package.
+
+Without the feature Arcnix shows no trace of Octoscode, and does not touch what is on a server: the
+programs, Octos, keys, conversations and Arcnix's records stay and go on working. People can open
+Octoscode in any terminal as `~/.local/bin/octoscode`, or remove it by hand as the help page says. **If an update or
+removal was cut off, recover it before going back** to a version without the feature.
+
+A later version has to go on reading the records and journals of this one. An Arcnix that finds a
+newer kind of record offers no installation, update or removal, and leaves everything as it is.
+
 ## Website release sync
 
 After publishing a stable release, the separate `website-sync` job sends an
